@@ -4,9 +4,11 @@ import {
   Activity, Radar, LayoutGrid, Wallet, Settings, Search, NotebookPen,
   Moon, Sun, ChevronsLeft, ChevronsRight, LineChart, Github, UserRound,
   Cog, Cpu, Database, Cable, Rocket, FlaskConical, Star, FileText, Swords,
+  Languages,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 import { storageGet, storageSet } from "@/lib/storage";
 
 // 具名导入：只把 version 打进产物，不会把整个 package.json 塞进 bundle
@@ -19,32 +21,34 @@ const REPO_URL = "https://github.com/simonlin1212/Vibe-Research";
 const X_URL = "https://x.com/linsizhen";
 const MAIL_URL = "mailto:simonlin0423@gmail.com";
 
-const NAV = [
-  { to: "/daily-review", icon: Activity, label: "每日复盘" },
-  { to: "/intel", icon: Radar, label: "资讯雷达" },
-  { to: "/sectors", icon: LayoutGrid, label: "板块中心" },
-  { to: "/stock-data", icon: Search, label: "个股数据" },
-  { to: "/debate", icon: Swords, label: "多空辩论" },
-  { to: "/watchlist", icon: Star, label: "自选股" },
-  { to: "/portfolio", icon: Wallet, label: "我的持仓" },
-  { to: "/my-reports", icon: FileText, label: "我的研报" },
-  { to: "/notes", icon: NotebookPen, label: "研究记录" },
-  { to: "/settings", icon: Settings, label: "接入 AI" },
+// label 存的是字典 key 而不是文案：语言切换时 t() 现取，不需要重建这两个常量。
+const NAV: { to: string; icon: typeof Activity; label: MessageKey }[] = [
+  { to: "/daily-review", icon: Activity, label: "nav.dailyReview" },
+  { to: "/intel", icon: Radar, label: "nav.intel" },
+  { to: "/sectors", icon: LayoutGrid, label: "nav.sectors" },
+  { to: "/stock-data", icon: Search, label: "nav.stockData" },
+  { to: "/debate", icon: Swords, label: "nav.debate" },
+  { to: "/watchlist", icon: Star, label: "nav.watchlist" },
+  { to: "/portfolio", icon: Wallet, label: "nav.portfolio" },
+  { to: "/my-reports", icon: FileText, label: "nav.myReports" },
+  { to: "/notes", icon: NotebookPen, label: "nav.notes" },
+  { to: "/settings", icon: Settings, label: "nav.settings" },
 ];
 
 // 常看的板块，作为「板块中心」下的快捷入口（缩进显示）。
-const SECTOR_LINKS = [
-  { to: "/sectors/humanoid", icon: Cog, label: "人形机器人" },
-  { to: "/sectors/ai-computing", icon: Cpu, label: "AI 算力" },
-  { to: "/sectors/hbm", icon: Database, label: "HBM" },
-  { to: "/sectors/cpo", icon: Cable, label: "光互联" },
-  { to: "/sectors/business-space", icon: Rocket, label: "商业航天" },
-  { to: "/sectors/ai-pharma", icon: FlaskConical, label: "生物医药" },
+const SECTOR_LINKS: { to: string; icon: typeof Cog; label: MessageKey }[] = [
+  { to: "/sectors/humanoid", icon: Cog, label: "sector.humanoid" },
+  { to: "/sectors/ai-computing", icon: Cpu, label: "sector.aiComputing" },
+  { to: "/sectors/hbm", icon: Database, label: "sector.hbm" },
+  { to: "/sectors/cpo", icon: Cable, label: "sector.cpo" },
+  { to: "/sectors/business-space", icon: Rocket, label: "sector.space" },
+  { to: "/sectors/ai-pharma", icon: FlaskConical, label: "sector.pharma" },
 ];
 
 export function Layout() {
   const { pathname } = useLocation();
   const { dark, toggle } = useDarkMode();
+  const { t, toggle: toggleLocale } = useI18n();
   const [collapsed, setCollapsed] = useState(() => storageGet("vr-sidebar") === "collapsed");
 
   useEffect(() => {
@@ -68,7 +72,7 @@ export function Layout() {
               </span>
             )}
           </Link>
-          {!collapsed && <p className="mt-1 text-[11px] text-muted-foreground">个人 AI 投研系统 · A股/美股/港股</p>}
+          {!collapsed && <p className="mt-1 text-[11px] text-muted-foreground">{t("app.tagline")}</p>}
         </div>
 
         {/* Nav */}
@@ -79,7 +83,7 @@ export function Layout() {
               <div key={to}>
                 <Link
                   to={to}
-                  title={collapsed ? label : undefined}
+                  title={collapsed ? t(label) : undefined}
                   className={cn(
                     "flex items-center rounded-lg text-sm transition-colors",
                     collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5",
@@ -89,7 +93,7 @@ export function Layout() {
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && label}
+                  {!collapsed && t(label)}
                 </Link>
 
                 {/* 板块中心下方：常看板块的快捷入口（缩进） */}
@@ -101,7 +105,7 @@ export function Layout() {
                         <Link
                           key={st}
                           to={st}
-                          title={collapsed ? slabel : undefined}
+                          title={collapsed ? t(slabel) : undefined}
                           className={cn(
                             "flex items-center rounded-lg transition-colors",
                             collapsed ? "justify-center p-2" : "gap-2 px-2.5 py-1.5 text-[13px]",
@@ -111,7 +115,7 @@ export function Layout() {
                           )}
                         >
                           <SIcon className="h-3.5 w-3.5 shrink-0" />
-                          {!collapsed && slabel}
+                          {!collapsed && t(slabel)}
                         </Link>
                       );
                     })}
@@ -126,43 +130,52 @@ export function Layout() {
         <div className={cn("border-t border-border/50", collapsed ? "flex flex-col items-center gap-2 p-2" : "space-y-2 p-3")}>
           {collapsed ? (
             <>
-              <button onClick={toggle} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={dark ? "亮色" : "暗色"}>
+              <button onClick={toggle} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={dark ? t("footer.light") : t("footer.dark")}>
                 {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
-              <a href={X_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title="联系作者 · X @linsizhen">
+              <button onClick={toggleLocale} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("footer.languageTitle")}>
+                <Languages className="h-4 w-4" />
+              </button>
+              <a href={X_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={`${t("footer.contact")} · X @linsizhen`}>
                 <UserRound className="h-4 w-4" />
               </a>
-              <button onClick={() => setCollapsed(false)} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title="展开">
+              <button onClick={() => setCollapsed(false)} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("footer.expand")}>
                 <ChevronsRight className="h-4 w-4" />
               </button>
             </>
           ) : (
             <>
               <div className="flex items-center justify-between">
-                <button onClick={toggle} className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
-                  {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  {dark ? "亮色" : "暗色"}
-                </button>
+                <div className="flex items-center gap-3">
+                  <button onClick={toggle} className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
+                    {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                    {dark ? t("footer.light") : t("footer.dark")}
+                  </button>
+                  <button onClick={toggleLocale} className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground" title={t("footer.languageTitle")}>
+                    <Languages className="h-3.5 w-3.5" />
+                    {t("footer.language")}
+                  </button>
+                </div>
                 <div className="flex items-center gap-2">
-                  <a href={X_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title="联系作者 · X @linsizhen">
+                  <a href={X_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title={`${t("footer.contact")} · X @linsizhen`}>
                     <UserRound className="h-3.5 w-3.5" />
                   </a>
                   <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title="GitHub">
                     <Github className="h-3.5 w-3.5" />
                   </a>
-                  <button onClick={() => setCollapsed(true)} className="rounded p-1 text-muted-foreground transition-colors hover:text-foreground" title="收起">
+                  <button onClick={() => setCollapsed(true)} className="rounded p-1 text-muted-foreground transition-colors hover:text-foreground" title={t("footer.collapse")}>
                     <ChevronsLeft className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-primary/80">
-                <span className="text-muted-foreground/60">联系作者</span>
+                <span className="text-muted-foreground/60">{t("footer.contact")}</span>
                 <a href={X_URL} target="_blank" rel="noreferrer" className="transition-colors hover:text-primary">X</a>
                 <span className="text-muted-foreground/40">·</span>
                 <a href={MAIL_URL} className="transition-colors hover:text-primary">Email</a>
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground/60">
-                {APP_VERSION} · 不荐股 · 不预测 · 无倾向
+                {APP_VERSION} · {t("app.disclaimerShort")}
               </p>
             </>
           )}
