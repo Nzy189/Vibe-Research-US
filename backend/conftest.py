@@ -13,6 +13,19 @@ os.environ["VR_DATA_DIR"] = _TEST_DATA_DIR
 os.environ["VR_REPORTS_DIR"] = os.path.join(_TEST_DATA_DIR, "myreports")
 
 
+# .env 加载：uvicorn 启动时会读，但 pytest 不会。SEC 相关的 live 测试需要
+# SEC_CONTACT，否则会以 MissingContact 失败，看起来像代码 bug 而不是配置缺失。
+_ENV_FILE = os.path.join(os.path.dirname(__file__), ".env")
+if os.path.exists(_ENV_FILE):
+    with open(_ENV_FILE, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            os.environ.setdefault(key.strip(), value.strip())
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
