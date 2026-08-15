@@ -11,7 +11,7 @@ EPS 用 SEC XBRL 的稀疏季度点，按日期「向前填充」到每个交易
 from __future__ import annotations
 
 from .kline import kline
-from .sec import concept
+from .sec import concept, quarterly_only
 
 _RANGE_BY_YEARS = {1: "1y", 2: "2y", 5: "5y", 10: "10y"}
 
@@ -49,8 +49,14 @@ def bands(series: list[float]) -> dict:
 
 
 def _ttm_eps_by_date(ticker: str) -> list[tuple[str, float]]:
-    """(披露日, TTM EPS) 升序列表。用季度稀释 EPS 滚动四期求和。"""
-    rows = concept(ticker, "EarningsPerShareDiluted", "USD/shares", limit=60)
+    """(披露日, TTM EPS) 升序列表。用**季度**稀释 EPS 滚动四期求和。
+
+    必须先 quarterly_only 剔除年报条目：EDGAR 把 FY 与 Q1~Q4 混在同一数组，
+    年报的 end 还与 Q4 相同。不过滤就会把年度值算进滚动窗口，TTM EPS 虚高数倍，
+    PE 被压到真实值的四成左右且不报错。
+    """
+    rows = concept(ticker, "EarningsPerShareDiluted", "USD/shares", limit=80)
+    rows = quarterly_only(rows)
     # concept 返回按报告期降序，这里改升序便于滚动累加
     rows = sorted((r for r in rows if r.get("filed")), key=lambda r: r["end"])
     out: list[tuple[str, float]] = []

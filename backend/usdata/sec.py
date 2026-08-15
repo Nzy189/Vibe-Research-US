@@ -10,6 +10,8 @@ CIK 有两种写法：JSON 里是十位补零（0000320193），Archives 路径�
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from .http import sec_get
 
 _TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -129,11 +131,61 @@ def parse_concept(raw: dict, unit: str = "USD", limit: int = 12) -> list[dict]:
         prev = by_end.get(end)
         if prev is None or str(r.get("filed") or "") < str(prev.get("filed") or ""):
             by_end[end] = {
-                "end": end, "val": val, "fy": r.get("fy"),
+                "end": end, "start": r.get("start"), "val": val, "fy": r.get("fy"),
                 "fp": r.get("fp"), "form": r.get("form"), "filed": r.get("filed"),
             }
     out = sorted(by_end.values(), key=lambda x: x["end"], reverse=True)
     return out[:limit]
+
+
+def _period_days(row: dict) -> int | None:
+    """报告期跨度天数。缺 start 或日期不合法返回 None。"""
+    start, end = row.get("start"), row.get("end")
+    if not start or not end:
+        return None
+    try:
+        s = datetime.strptime(str(start), "%Y-%m-%d")
+        e = datetime.strptime(str(end), "%Y-%m-%d")
+    except ValueError:
+        return None
+    return (e - s).days
+
+
+def quarterly_only(rows: list[dict]) -> list[dict]:
+    """只保留季度口径的条目，剔除年报与半年报。
+
+    ⚠️ 这一步是必须的，不是优化：EDGAR 的 companyconcept 把同一标签的年报(FY)与
+    季报(Q1~Q4)混在一个数组里，且年报的 end 与 Q4 相同。直接滚动四期求和会把年度值
+    也算进去，TTM EPS 虚高数倍 → 算出来的 PE 只有真实值的四成左右（实测 AAPL
+    13.89 vs 真实 35.08），而且不会报错，是静默的错误结论。
+
+    判据用报告期跨度（80~100 天）而非 fp 字段：fp 在部分公司填得不规范，
+    跨度是硬事实。缺 start 无法判断的条目保守保留。
+    """
+    out = []
+    for r in rows:
+        days = _period_days(r)
+        if days is None or 80 <= days <= 100:
+            out.append(r)
+    return out
+
+
+def merge_series(series_list: list[list[dict]], limit: int = 12) -> list[dict]:
+    """合并多个候选标签的序列，按报告期去重后降序取前 limit 期。
+
+    ⚠️ 同样是必须的：公司会更换 XBRL 标签（Apple 2018 年后把 Revenues 换成
+    RevenueFromContractWithCustomerExcludingAssessedTax）。若按「取第一个非空标签」
+    的写法，旧标签因为还留着 2018 年的历史数据而永远命中，新数据一辈子取不到。
+    合并两边才能拿到完整且最新的序列。
+    """
+    by_end: dict[str, dict] = {}
+    for series in series_list:
+        for r in series or []:
+            end = r.get("end")
+            if not end:
+                continue
+            by_end.setdefault(end, r)      # 先到先得：候选标签按优先级传入
+    return sorted(by_end.values(), key=lambda x: x["end"], reverse=True)[:limit]
 
 
 def concept(ticker: str, tag: str, unit: str = "USD",
@@ -150,16 +202,26 @@ def concept(ticker: str, tag: str, unit: str = "USD",
 
 
 def financial_trend(ticker: str, limit: int = 8) -> dict:
-    """六项核心财务指标的多期趋势。某项取不到就是空列表，不影响其余。"""
+    """六项核心财务指标的多期趋势。某项取不到就是空列表，不影响其余。
+
+    两处口径处理缺一不可：
+    - 候选标签全部拉取后合并（见 merge_series），不能取第一个非空就收手。
+    - 流量类指标（营收/净利/经营现金流）必须统一成单季口径（见 quarterly_only）。
+      10-Q 报的是财年累计数（Q1 / H1 / 9M），混进来会让趋势看上去逐季暴涨——
+      实测 AAPL 未过滤时是 143.8B → 254.9B → 364.4B，实际只是累加。
+      存量类指标（资产/负债）是时点值、没有 start，会被 quarterly_only 原样保留。
+
+    已知限制：多数公司的 10-Q 只披露财年累计数，独立单季数仅 Q1 有。过滤后流量类
+    序列会偏稀疏（实测 AAPL 只剩历年 12 月季），好处是同比口径干净，代价是缺 Q2/Q3。
+    要补齐需用 YTD 逐期相减推算，属后续增强，不在本层做——宁可少给，不给错的。
+    """
     out: dict[str, list[dict]] = {}
     for name, tags in _TREND_TAGS.items():
         unit = _TREND_UNITS.get(name, "USD")
-        rows: list[dict] = []
-        for tag in tags:
-            rows = concept(ticker, tag, unit, limit)
-            if rows:
-                break
-        out[name] = rows
+        # 多拉一些再合并截断，避免某个标签的旧数据占满 limit 把新数据挤掉
+        series = [quarterly_only(concept(ticker, tag, unit, limit * 4))
+                  for tag in tags]
+        out[name] = merge_series(series, limit)
     return out
 
 
