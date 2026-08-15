@@ -1,4 +1,4 @@
-"""Vibe-Research 后端 —— A股数据层 HTTP 接口（FastAPI）。
+"""Vibe-Research 后端 —— 美股数据层 HTTP 接口（FastAPI）。
 
 端点全部在 /api 下，前端 vite 代理 /api → localhost:8900。
 只读、无状态、按用户传入代码返回客观数据。不预置标的、不建议。
@@ -17,16 +17,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-import astock
 import chat as chat_layer
 import cli_runtime
 import debate as debate_layer
-import gstock
 import newsradar
 import portfolio as pf
 import market
 import myreports as mr
 import reflection as reflect_layer
+import tools
+from usdata import fundamentals, kline as uskline, macro, news as usnews
+from usdata import percentile, quote as usquote, sec
 
 
 from version import read_version
@@ -65,14 +66,25 @@ async def _require_api_key(request: Request, call_next):
             return JSONResponse({"detail": "未授权：缺少或错误的 API Key（VR_API_KEY）"}, status_code=401)
     return await call_next(request)
 
-_CODE_RE = r"^\d{6}$"
+# 美股 ticker：字母为主，允许 .（BRK.B）与 -（BRK-B）以及指数的 ^（^GSPC）。
+# 收紧到白名单而不是放行任意字符串——这些值会拼进上游 URL，放任等于开了注入面。
+_TICKER_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-^")
 
 
-def _validate(code: str) -> str:
-    code = (code or "").strip()
-    if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码必须是 6 位数字")
-    return code
+def _validate_symbol(symbol: str) -> str:
+    s = (symbol or "").strip().upper()
+    if not s or len(s) > 12 or not set(s) <= _TICKER_CHARS:
+        raise HTTPException(400, f"无效的美股代码「{symbol}」")
+    return s
+
+
+def _validate_symbols(symbols: str) -> list[str]:
+    lst = [_validate_symbol(x) for x in (symbols or "").split(",") if x.strip()]
+    if not lst:
+        raise HTTPException(400, "至少要传一个美股代码")
+    if len(lst) > 50:
+        raise HTTPException(400, "一次最多查 50 只")
+    return lst
 
 
 @app.get("/api/health")
@@ -167,7 +179,7 @@ def debate(req: DebateReq):
 
     刻意不产出买卖结论——终点是「分歧点 + 验证清单」，判断留给用户自己。
     """
-    code = _validate(req.code)
+    code = _validate_symbol(req.code)
     cfg = _check_llm(req.llm)
     rounds = 2 if req.rounds >= 2 else 1
     return _ndjson(lambda: debate_layer.run_debate_stream(cfg, code, rounds))
@@ -325,359 +337,142 @@ def market_overview():
         raise HTTPException(502, f"市场总览异常：{e}") from e
 
 
-@app.get("/api/market/emotion")
-def market_emotion():
-    """短线情绪：连板梯队 / 最高连板 / 炸板率 / 封板率 / 晋级率 / 涨跌停家数。
-
-    含连板梯队个股清单（code/name/连板数等）——2026-07-05 起如实展示客观公开榜单（东财同款），
-    只呈现事实，不附推荐/评分/预测/买卖时机。全站共享缓存 5 分钟。
-    """
+@app.get("/api/market/indices")
+def market_indices():
+    """美股主要指数（标普500 / 纳斯达克 / 道指 / 罗素2000 / VIX）。缓存 5 分钟。"""
     try:
-        return {"data": market.get_short_term_emotion()}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"短线情绪异常：{e}") from e
-
-
-@app.get("/api/market/turnover-top")
-def market_turnover_top():
-    """全市场成交额榜 Top20（客观公开榜单数据，非推荐/非预测/不评分）。全站共享缓存 5 分钟。"""
-    try:
-        return {"data": market.get_turnover_top()}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"成交额榜异常：{e}") from e
-
-
-@app.get("/api/global/indices")
-def global_indices():
-    """全球指数快照（道指 / 标普500 / 纳斯达克 / 恒生 / 恒生科技）—— A 股看隔夜外围脸色。缓存 5 分钟。"""
-    try:
-        return {"data": market.get_global_indices()}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"全球指数异常：{e}") from e
-
-
-@app.get("/api/global/stock")
-def global_stock(symbol: str = Query(..., min_length=1, max_length=16)):
-    """美股 / 港股个股聚合：行情 + 关键财务指标（东财域内源）。symbol 如 AAPL / BABA / 00700。"""
-    try:
-        data = gstock.us_hk_stock(symbol.strip())
-        if not data:
-            raise HTTPException(404, f"未找到美股/港股代码「{symbol}」")
-        return {"data": data}
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"美港股查询异常：{e}") from e
-
-
-@app.get("/api/global/hk/cashflow")
-def global_hk_cashflow(symbol: str = Query(..., min_length=1, max_length=16)):
-    """港股现金流量表（东财域内源 RPT_HKSK_FN_CASHFLOW）：经营/投资/筹资/净增加，多期。symbol 如 00700。"""
-    try:
-        data = gstock.hk_cashflow(symbol.strip())
-        if not data:
-            raise HTTPException(404, f"未找到港股「{symbol}」的现金流数据（仅港股支持）")
-        return {"data": data}
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"港股现金流查询异常：{e}") from e
-
-
-@app.get("/api/indices")
-def indices():
-    """A股大盘指数实时行情（上证/深证成指/创业板指/沪深300）。仅标准库。"""
-    try:
-        return {"data": astock.index_quote()}
+        return {"data": market.get_indices()}
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"指数行情异常：{e}") from e
 
 
-@app.get("/api/quote")
-def quote(codes: str = Query(..., description="逗号分隔的 6 位代码")):
-    """实时行情：现价/涨跌/PE/PB/市值/换手/涨跌停。仅标准库，永远可用。"""
-    lst = [c.strip() for c in codes.split(",") if c.strip()]
-    if not lst or any(not c.isdigit() or len(c) != 6 for c in lst):
-        raise HTTPException(400, "codes 必须是逗号分隔的 6 位数字")
+@app.get("/api/market/sectors")
+def market_sectors():
+    """11 只 GICS 板块 ETF 当日表现，按涨跌幅降序。缓存 5 分钟。"""
     try:
-        return {"data": astock.tencent_quote(lst)}
-    except Exception as e:  # noqa: BLE001 — 边界统一兜底
-        raise HTTPException(502, f"行情源异常：{e}") from e
+        return {"data": market.get_sector_etfs()}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"板块表现异常：{e}") from e
 
 
-import time as _time
-_PCT_CACHE: dict = {}
+@app.get("/api/quote")
+def quote(symbols: str = Query(..., description="逗号分隔的 ticker，如 AAPL,MSFT")):
+    """实时行情：现价/开高低/涨跌幅/成交量/市值/币种。"""
+    lst = _validate_symbols(symbols)
+    try:
+        return {"data": usquote.quotes(lst)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"行情异常：{e}") from e
+
+
+@app.get("/api/valuation")
+def valuation(symbol: str = Query(..., min_length=1, max_length=12)):
+    """估值倍数：PE(TTM) / 前瞻PE / PB / PS / PEG / EV-EBITDA / 股息率 / 市值。"""
+    s = _validate_symbol(symbol)
+    try:
+        return {"data": fundamentals.valuation(s)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"估值查询异常：{e}") from e
 
 
 @app.get("/api/valuation/percentile")
-def valuation_percentile(code: str = Query(...)):
-    """PE-TTM / PB 历史分位（近5年）。全站缓存 30 分钟/代码（历史序列日频、变化慢）。"""
-    code = _validate(code)
-    hit = _PCT_CACHE.get(code)
-    if hit and _time.time() - hit[0] < 1800:
-        return {"data": hit[1]}
+def valuation_percentile(symbol: str = Query(..., min_length=1, max_length=12)):
+    """PE-TTM 五年历史分位：当前值 + 20/50/80 分位带 + 所处百分位（自算，美股无现成接口）。"""
+    s = _validate_symbol(symbol)
     try:
-        data = astock.valuation_percentile(code)
-        _PCT_CACHE[code] = (_time.time(), data)
-        return {"data": data}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        return {"data": percentile.pe_percentile(s, 5)}
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"估值分位异常：{e}") from e
 
 
-_ANN_CACHE: dict = {}
-
-
-@app.get("/api/announcements")
-def announcements(code: str = Query(...)):
-    """个股近期公告（东财，仅 requests）。缓存 15 分钟/代码。"""
-    code = _validate(code)
-    hit = _ANN_CACHE.get(code)
-    if hit and _time.time() - hit[0] < 900:
-        return {"data": hit[1]}
+@app.get("/api/analyst")
+def analyst(symbol: str = Query(..., min_length=1, max_length=12)):
+    """分析师一致预期：目标价（均值/最高/最低）、评级、覆盖机构数。"""
+    s = _validate_symbol(symbol)
     try:
-        data = astock.announcements(code)
-        _ANN_CACHE[code] = (_time.time(), data)
-        return {"data": data}
+        return {"data": fundamentals.analyst(s)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"公告源异常：{e}") from e
+        raise HTTPException(502, f"分析师预期异常：{e}") from e
 
 
-_FIN_CACHE: dict = {}
-
-
-@app.get("/api/financials")
-def financials(code: str = Query(...)):
-    """财务关键指标（同花顺财务摘要，最新报告期）。缓存 30 分钟/代码。"""
-    code = _validate(code)
-    hit = _FIN_CACHE.get(code)
-    if hit and _time.time() - hit[0] < 1800:
-        return {"data": hit[1]}
+@app.get("/api/profile")
+def profile(symbol: str = Query(..., min_length=1, max_length=12)):
+    """公司概况：板块 / 行业 / 员工数 / 国家 / 官网 / 业务简介。"""
+    s = _validate_symbol(symbol)
     try:
-        data = astock.financials(code)
-        _FIN_CACHE[code] = (_time.time(), data)
-        return {"data": data}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        return {"data": fundamentals.profile(s)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"财务摘要异常：{e}") from e
-
-
-@app.get("/api/valuation")
-def valuation(code: str = Query(...)):
-    """完整估值：行情 + 一致预期 + 前向PE/PEG/消化年数。"""
-    code = _validate(code)
-    try:
-        return {"data": astock.full_valuation(code)}
-    except ValueError as e:
-        raise HTTPException(404, str(e)) from e
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"估值计算异常：{e}") from e
-
-
-@app.get("/api/reports")
-def reports(code: str = Query(...), pages: int = Query(2, ge=1, le=5)):
-    """个股研报列表（东财，含 PDF 链接）。仅需 requests。"""
-    code = _validate(code)
-    try:
-        rows = astock.eastmoney_reports(code, max_pages=pages)
-        for r in rows:
-            r["pdfUrl"] = astock.pdf_url(r.get("infoCode", "")) if r.get("infoCode") else None
-        return {"data": rows}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"研报源异常：{e}") from e
-
-
-@app.get("/api/news")
-def news(code: str = Query(...), limit: int = Query(20, ge=1, le=50)):
-    """个股新闻（东财，需 akshare）。"""
-    code = _validate(code)
-    try:
-        return {"data": astock.stock_news(code, limit=limit)}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"新闻源异常：{e}") from e
-
-
-@app.get("/api/info")
-def info(code: str = Query(...)):
-    """个股基本面：行业/股本/上市时间（需 akshare）。"""
-    code = _validate(code)
-    try:
-        return {"data": astock.individual_info(code)}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"基本面源异常：{e}") from e
-
-
-@app.get("/api/disclosure")
-def disclosure(code: str = Query(...)):
-    """巨潮公告列表（需 akshare）。"""
-    code = _validate(code)
-    try:
-        return {"data": astock.disclosure(code)}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"公告源异常：{e}") from e
+        raise HTTPException(502, f"公司概况异常：{e}") from e
 
 
 @app.get("/api/kline")
-def kline(code: str = Query(...), category: int = Query(4), offset: int = Query(60, ge=1, le=800)):
-    """K线（需 mootdx）。category 4=日 5=周 6=月 11=60分钟。"""
-    code = _validate(code)
+def kline(symbol: str = Query(..., min_length=1, max_length=12),
+          period: str = Query("1d"), range: str = Query("1y")):
+    """历史 K 线（Yahoo chart，美股可回溯 1984）。period=1d/1wk/1mo。"""
+    s = _validate_symbol(symbol)
     try:
-        return {"data": astock.kline(code, category=category, offset=offset)}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        return {"data": uskline.kline(s, period, range)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"K线源异常：{e}") from e
+        raise HTTPException(502, f"K 线异常：{e}") from e
 
 
-@app.get("/api/finance")
-def finance(code: str = Query(...)):
-    """季报财务快照（需 mootdx）。"""
-    code = _validate(code)
+@app.get("/api/technicals")
+def technicals(symbol: str = Query(..., min_length=1, max_length=12)):
+    """技术指标当前值：MA5/20/60、MACD、RSI14、KDJ、布林带。"""
+    s = _validate_symbol(symbol)
     try:
-        return {"data": astock.finance(code)}
-    except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        return {"data": tools.exec_tool("query_technicals", {"symbol": s})}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"财务源异常：{e}") from e
+        raise HTTPException(502, f"技术指标异常：{e}") from e
 
 
-# ---------------------------------------------------------------------------
-# 资金面 / 筹码 / 信号（东财数据中心，v3.3 并入）—— 均为「用户查的那只股」的公开数据。
-# 东财有 1s 限流，这些多为日/季级静态数据，统一走 30 分钟缓存，进一步降低被封风险。
-# ---------------------------------------------------------------------------
-
-_DC_CACHE: dict = {}  # key=(endpoint, code) -> (ts, data)
-
-
-def _cached(endpoint: str, code: str, ttl: int, fetch):
-    key = (endpoint, code)
-    hit = _DC_CACHE.get(key)
-    if hit and _time.time() - hit[0] < ttl:
-        return hit[1]
-    data = fetch()
-    _DC_CACHE[key] = (_time.time(), data)
-    return data
-
-
-@app.get("/api/margin")
-def margin(code: str = Query(...)):
-    """融资融券明细（东财，日级）。缓存 30 分钟。"""
-    code = _validate(code)
+@app.get("/api/financials")
+def financials(symbol: str = Query(..., min_length=1, max_length=12),
+               periods: int = Query(8, ge=2, le=20)):
+    """SEC XBRL 财务趋势：营收/净利/EPS/资产/负债/经营现金流，流量项已统一单季口径。"""
+    s = _validate_symbol(symbol)
     try:
-        return {"data": _cached("margin", code, 1800, lambda: astock.margin_trading(code))}
+        return {"data": sec.financial_trend(s, periods)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"融资融券异常：{e}") from e
+        raise HTTPException(502, f"财务数据异常：{e}") from e
 
 
-@app.get("/api/block-trade")
-def block_trade(code: str = Query(...)):
-    """大宗交易（东财）。缓存 30 分钟。"""
-    code = _validate(code)
+@app.get("/api/filings")
+def filings(symbol: str = Query(..., min_length=1, max_length=12),
+            forms: str = Query("", description="逗号分隔，如 10-K,8-K；留空返回全部"),
+            limit: int = Query(20, ge=1, le=50)):
+    """SEC 申报流：表单类型 / 申报日 / 原文链接。"""
+    s = _validate_symbol(symbol)
+    form_list = [f.strip() for f in forms.split(",") if f.strip()] or None
     try:
-        return {"data": _cached("block", code, 1800, lambda: astock.block_trade(code))}
+        return {"data": sec.filings(s, form_list, limit)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"大宗交易异常：{e}") from e
+        raise HTTPException(502, f"SEC 申报异常：{e}") from e
 
 
-@app.get("/api/holders")
-def holders(code: str = Query(...)):
-    """股东户数变化（东财，季度级）。缓存 30 分钟。"""
-    code = _validate(code)
+@app.get("/api/news")
+def news(symbol: str = Query(..., min_length=1, max_length=12)):
+    """个股近期新闻（标题 / 来源 / 时间 / 链接）。"""
+    s = _validate_symbol(symbol)
     try:
-        return {"data": _cached("holders", code, 1800, lambda: astock.holder_num_change(code))}
+        return {"data": usnews.news(s, 15)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"股东户数异常：{e}") from e
+        raise HTTPException(502, f"新闻异常：{e}") from e
 
 
-@app.get("/api/dividend")
-def dividend(code: str = Query(...)):
-    """分红送转历史（东财）。缓存 30 分钟。"""
-    code = _validate(code)
+@app.get("/api/macro/yield-curve")
+def macro_yield_curve(days: int = Query(30, ge=1, le=90)):
+    """美债收益率曲线（1M~30Y），附 10Y-2Y 利差。"""
     try:
-        return {"data": _cached("dividend", code, 1800, lambda: astock.dividend_history(code))}
+        return {"data": tools.exec_tool("query_yield_curve", {"days": days})}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"分红送转异常：{e}") from e
+        raise HTTPException(502, f"美债曲线异常：{e}") from e
 
 
-@app.get("/api/fund-flow")
-def fund_flow(code: str = Query(...)):
-    """个股资金流（东财 push2his，120 日主力净流入）。缓存 15 分钟。
-    注：push2his 对部分大陆住宅 IP 有间歇风控，可能返回空（非代码问题）。"""
-    code = _validate(code)
+@app.get("/api/macro/earnings-calendar")
+def macro_earnings_calendar(date: str = Query("", description="YYYY-MM-DD，留空取今天")):
+    """财报日历：某日公布财报的公司清单（含 EPS 预期）。"""
     try:
-        return {"data": _cached("fundflow", code, 900, lambda: astock.stock_fund_flow_120d(code))}
+        return {"data": macro.earnings_calendar(date.strip() or None)}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"资金流异常：{e}") from e
-
-
-@app.get("/api/dragon-tiger")
-def dragon_tiger(code: str = Query(...)):
-    """龙虎榜：该股近期上榜记录 + 买卖席位 + 机构净买（东财）。缓存 30 分钟。"""
-    code = _validate(code)
-    try:
-        return {"data": _cached("dt", code, 1800, lambda: astock.dragon_tiger_board(code))}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"龙虎榜异常：{e}") from e
-
-
-@app.get("/api/lockup")
-def lockup(code: str = Query(...)):
-    """限售解禁日历：历史解禁 + 未来 90 天待解禁（东财）。缓存 30 分钟。"""
-    code = _validate(code)
-    try:
-        return {"data": _cached("lockup", code, 1800, lambda: astock.lockup_expiry(code))}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"解禁日历异常：{e}") from e
-
-
-@app.get("/api/blocks")
-def blocks(code: str = Query(...)):
-    """个股所属板块/概念归属（东财 slist）。缓存 30 分钟。"""
-    code = _validate(code)
-    try:
-        return {"data": _cached("blocks", code, 1800, lambda: astock.concept_blocks(code))}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"板块归属异常：{e}") from e
-
-
-@app.get("/api/hot-concepts")
-def hot_concepts(code: str = Query(...)):
-    """个股当下被市场归到哪些概念在炒（东财热门概念命中）。缓存 15 分钟。"""
-    code = _validate(code)
-    try:
-        return {"data": _cached("hotcon", code, 900, lambda: astock.hot_concepts(code))}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"热门概念异常：{e}") from e
-
-
-@app.get("/api/investor-qa")
-def investor_qa(code: str = Query(...)):
-    """互动易问答（巨潮）：投资者提问 + 公司回复。缓存 15 分钟。"""
-    code = _validate(code)
-    try:
-        return {"data": _cached("irm", code, 900, lambda: astock.investor_qa(code))}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"互动易异常：{e}") from e
-
-
-@app.get("/api/industry")
-def industry(top: int = Query(20, ge=5, le=50)):
-    """全行业涨跌幅排名（东财行业板块，板块级、零个股名单）。缓存 5 分钟。"""
-    key = ("industry", str(top))
-    hit = _DC_CACHE.get(key)
-    if hit and _time.time() - hit[0] < 300:
-        return {"data": hit[1]}
-    try:
-        data = astock.industry_comparison(top_n=top)
-        _DC_CACHE[key] = (_time.time(), data)
-        return {"data": data}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"行业排名异常：{e}") from e
+        raise HTTPException(502, f"财报日历异常：{e}") from e
