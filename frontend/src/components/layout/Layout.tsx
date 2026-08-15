@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import {
   Activity, Radar, LayoutGrid, Wallet, Settings, Search, NotebookPen,
-  Moon, Sun, ChevronsLeft, ChevronsRight, LineChart, Github, UserRound,
+  Moon, Sun, ChevronsLeft, ChevronsRight, LineChart, Github,
   Star, FileText, Swords, Languages,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -15,10 +15,8 @@ import { version as PKG_VERSION } from "../../../package.json";
 
 // 版本号只从 package.json 读，不再各处写死（发 v0.3.0 时三处忘改停在 v0.2.2，#20）
 const APP_VERSION = `v${PKG_VERSION}`;
-const REPO_URL = "https://github.com/simonlin1212/Vibe-Research";
-// 作者联系方式
-const X_URL = "https://x.com/linsizhen";
-const MAIL_URL = "mailto:simonlin0423@gmail.com";
+const REPO_URL = "https://github.com/Nzy189/Vibe-Research-US";
+const MAIL_URL = "mailto:nzy189@outlook.com";
 
 // label 存的是字典 key 而不是文案：语言切换时 t() 现取，不需要重建这两个常量。
 const NAV: { to: string; icon: typeof Activity; label: MessageKey }[] = [
@@ -98,8 +96,8 @@ export function Layout() {
               <button onClick={toggleLocale} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("footer.languageTitle")}>
                 <Languages className="h-4 w-4" />
               </button>
-              <a href={X_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={`${t("footer.contact")} · X @linsizhen`}>
-                <UserRound className="h-4 w-4" />
+              <a href={REPO_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title="GitHub">
+                <Github className="h-4 w-4" />
               </a>
               <button onClick={() => setCollapsed(false)} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("footer.expand")}>
                 <ChevronsRight className="h-4 w-4" />
@@ -119,9 +117,6 @@ export function Layout() {
                   </button>
                 </div>
                 <div className="flex items-center gap-2">
-                  <a href={X_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title={`${t("footer.contact")} · X @linsizhen`}>
-                    <UserRound className="h-3.5 w-3.5" />
-                  </a>
                   <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title="GitHub">
                     <Github className="h-3.5 w-3.5" />
                   </a>
@@ -132,8 +127,6 @@ export function Layout() {
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-primary/80">
                 <span className="text-muted-foreground/60">{t("footer.contact")}</span>
-                <a href={X_URL} target="_blank" rel="noreferrer" className="transition-colors hover:text-primary">X</a>
-                <span className="text-muted-foreground/40">·</span>
                 <a href={MAIL_URL} className="transition-colors hover:text-primary">Email</a>
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground/60">
