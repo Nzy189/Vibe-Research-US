@@ -18,6 +18,22 @@ import time
 
 import requests
 
+# TLS 证书校验改走操作系统证书库。
+#
+# 必需，不是优化：本机（以及任何装了 Norton / 卡巴斯基 / Zscaler 等做 HTTPS 扫描的
+# 环境）会由杀软充当中间人，把每个站点的证书用自己的根证书重签。该根证书在 Windows
+# 证书库里受信任（所以浏览器正常），但 requests 默认只认 certifi 自带的证书包，
+# 于是所有 HTTPS 请求一律 CERTIFICATE_VERIFY_FAILED。
+#
+# truststore 让 Python 改用系统证书库，**证书校验保持开启**——绝不能改成 verify=False，
+# 那等于对所有数据源关闭中间人防护。
+try:
+    import truststore
+
+    truststore.inject_into_ssl()
+except ImportError:  # 未装则退回 certifi；无中间人的环境下同样能跑
+    pass
+
 _BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                "AppleWebKit/537.36")
 

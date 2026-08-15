@@ -3,6 +3,10 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 requests
 
+# 走操作系统证书库做 TLS 校验。装了 HTTPS 扫描型杀软（Norton/卡巴斯基/Zscaler 等）
+# 的机器上，证书由杀软重签，certifi 自带证书包认不了，不装它所有请求都会证书校验失败。
+truststore>=0.9
+
 # 全栈数据源（较重）——一致预期 / 新闻 / 公告 / K线 / 财务
 # 未安装时对应端点会返回 501 + 安装提示，不影响行情/研报
 akshare>=1.10
