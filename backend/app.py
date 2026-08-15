@@ -20,6 +20,7 @@ from pydantic import BaseModel
 import chat as chat_layer
 import cli_runtime
 import debate as debate_layer
+import debate_history
 import newsradar
 import portfolio as pf
 import market
@@ -183,6 +184,26 @@ def debate(req: DebateReq):
     cfg = _check_llm(req.llm)
     rounds = 2 if req.rounds >= 2 else 1
     return _ndjson(lambda: debate_layer.run_debate_stream(cfg, code, rounds))
+
+
+@app.get("/api/debates")
+def debates_list():
+    """辩论历史摘要列表（按时间倒序）。按股票/时间筛选交给前端做——
+    记录量级不大，没必要为此在后端加查询参数。"""
+    return {"data": debate_history.list_debates()}
+
+
+@app.get("/api/debates/{debate_id}")
+def debates_get(debate_id: str):
+    hit = debate_history.get_debate(debate_id)
+    if hit is None:
+        raise HTTPException(404, f"未找到辩论记录「{debate_id}」")
+    return {"data": hit}
+
+
+@app.delete("/api/debates/{debate_id}")
+def debates_delete(debate_id: str):
+    return {"data": {"ok": debate_history.delete_debate(debate_id)}}
 
 
 class ReflectReq(BaseModel):

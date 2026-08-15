@@ -10,18 +10,13 @@ import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
 import { api, ApiError, type RadarData, type Industry, type Filing, type NewsItem } from "@/lib/api";
 import { loadWatch } from "@/lib/watchlist";
 import { hasLlm, chatStream } from "@/lib/llm";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-
-const TABS = [
-  { key: "events", label: "事件概率", icon: TrendingUp, integrated: false, desc: "全球宏观预期概率（公开数据、免登录只读），后续接入" },
-  { key: "filings", label: "SEC 申报", icon: FileText, integrated: false, desc: "汇总关注列表里各个股的近期 SEC 申报（10-K / 10-Q / 8-K）" },
-  { key: "news", label: "公开新闻", icon: Newspaper, integrated: false, desc: "汇总关注列表里各个股的近期新闻（公开源）" },
-  { key: "investment-news", label: "Investment News", icon: Rss, integrated: true, desc: "12 赛道全球公开 RSS 资讯（集成自 investment-news 仓库）" },
-];
 
 interface Digest { loading?: boolean; text?: string; err?: string; needKey?: boolean }
 
 function InvestmentNewsPanel() {
+  const { t } = useI18n();
   const [data, setData] = useState<RadarData | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState("ai");
@@ -30,13 +25,13 @@ function InvestmentNewsPanel() {
   const [bulk, setBulk] = useState<{ running: boolean; done: number; total: number }>({ running: false, done: 0, total: 0 });
 
   useEffect(() => {
-    api.radar().then(setData).catch((e) => setErr(e instanceof ApiError ? e.message : "加载失败"));
-  }, []);
+    api.radar().then(setData).catch((e) => setErr(e instanceof ApiError ? e.message : t("intel.errLoadFail")));
+  }, [t]);
 
   const refresh = async () => {
     setRefreshing(true); setErr(null);
     try { setData(await api.radarRefresh()); }
-    catch (e) { setErr(e instanceof ApiError ? e.message : "刷新失败"); }
+    catch (e) { setErr(e instanceof ApiError ? e.message : t("intel.errRefreshFail")); }
     finally { setRefreshing(false); }
   };
 
@@ -49,15 +44,15 @@ function InvestmentNewsPanel() {
     setDigests((d) => ({ ...d, [ind.key]: { loading: true } }));
     const ctx = ind.items.slice(0, 25).map((it) => `[${it.time}] ${it.source}｜${it.zh || it.title}`).join("\n");
     const prompt =
-      `以下是「${ind.name}」赛道近期资讯。请提炼「今日要点」3-5 条：每条一句话（≤40 字），` +
+      `以下是「${ind.name}」赛道近期资讯。请提炼「${t("intel.kindDigest")}」3-5 条：每条一句话（≤40 字），` +
       `只客观陈述重要事件 / 趋势，不推荐标的、不预测涨跌、不构成建议。直接用「- 」列点，不要多余前后缀。\n\n${ctx}`;
     try {
       let acc = "";
       await chatStream([{ role: "user", content: prompt }], `${ind.name}赛道资讯`, {
-        onDelta: (t) => { acc += t; setDigests((d) => ({ ...d, [ind.key]: { text: acc } })); },
+        onDelta: (text) => { acc += text; setDigests((d) => ({ ...d, [ind.key]: { text: acc } })); },
       });
     } catch (e) {
-      setDigests((d) => ({ ...d, [ind.key]: { err: e instanceof ApiError ? e.message : "生成失败" } }));
+      setDigests((d) => ({ ...d, [ind.key]: { err: e instanceof ApiError ? e.message : t("intel.errExtractFail") } }));
     }
   };
 
@@ -79,20 +74,22 @@ function InvestmentNewsPanel() {
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">
-          {hasData ? `${data!.stats.total_sources} 个公开源 · 近 ${data!.recent_days} 天 · 更新于 ${data!.generated_at}` : "12 赛道 · 108 个公开源"}
+          {hasData
+            ? `${data!.stats.total_sources} ${t("intel.sourceStats")} ${data!.recent_days} ${t("intel.sourceDays")} ${data!.generated_at}`
+            : t("intel.trackCount")}
         </span>
         <div className="flex items-center gap-2">
           {hasData && (
             <button onClick={genAll} disabled={bulk.running || refreshing}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-3 py-1.5 text-sm font-medium text-primary shadow-glow hover:bg-primary/25 disabled:opacity-50">
               {bulk.running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {bulk.running ? `提炼中 ${bulk.done}/${bulk.total}` : "一键提炼全部要点"}
+              {bulk.running ? `${t("intel.extracting")} ${bulk.done}/${bulk.total}` : t("intel.extractAll")}
             </button>
           )}
           <button onClick={refresh} disabled={refreshing || bulk.running}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50">
             {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-            {refreshing ? "抓取中…" : "刷新"}
+            {refreshing ? t("intel.refreshing") : t("common.refresh")}
           </button>
         </div>
       </div>
@@ -105,7 +102,7 @@ function InvestmentNewsPanel() {
 
       {!hasData && !err ? (
         <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
-          还没有抓取资讯，点上方<b className="text-foreground">「刷新」</b>拉取（约 20-40 秒）。
+          {t("intel.noDataHint")}<b className="text-foreground">{t("intel.noDataBold")}</b>{t("intel.noDataSuffix")}
         </div>
       ) : (
         <>
@@ -131,27 +128,27 @@ function InvestmentNewsPanel() {
               <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-sm font-semibold text-primary">
-                    <Lightbulb className="h-4 w-4" /> 今日要点 · {cur.name}
+                    <Lightbulb className="h-4 w-4" /> {t("intel.todayKey")} · {cur.name}
                   </span>
                   {(dg?.text || dg?.err || dg?.needKey) && (
-                    <button onClick={() => genDigest(cur)} className="text-xs text-muted-foreground hover:text-primary">重新提炼</button>
+                    <button onClick={() => genDigest(cur)} className="text-xs text-muted-foreground hover:text-primary">{t("intel.reExtract")}</button>
                   )}
                 </div>
                 {dg?.loading ? (
-                  <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> AI 正在读这个赛道的资讯…</p>
+                  <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("intel.aiReading")}</p>
                 ) : dg?.text ? (
                   <>
                     <div className="prose prose-sm dark:prose-invert max-w-none text-foreground"><ReactMarkdown remarkPlugins={[remarkGfm]}>{dg.text}</ReactMarkdown></div>
-                    <div className="mt-2"><SaveNoteButton kind="今日要点" title={`${cur.name} 今日要点`} content={dg.text} /></div>
+                    <div className="mt-2"><SaveNoteButton kind={t("intel.kindDigest")} title={`${cur.name} ${t("intel.kindDigest")}`} content={dg.text} /></div>
                   </>
                 ) : dg?.needKey ? (
-                  <p className="text-sm text-muted-foreground">还没接入 AI。<Link to="/settings" className="text-primary">先接入你的 AI</Link>，即可一键提炼本赛道今日要点。</p>
+                  <p className="text-sm text-muted-foreground">{t("intel.noAiHint")}<Link to="/settings" className="text-primary">{t("intel.connectAiPrefix")}</Link>{t("intel.connectAiSuffix")}</p>
                 ) : dg?.err ? (
                   <p className="text-sm text-destructive">{dg.err}</p>
                 ) : (
                   <button onClick={() => genDigest(cur)}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-3 py-1.5 text-sm font-medium text-primary hover:bg-primary/25">
-                    <Sparkles className="h-4 w-4" /> 让 AI 提炼今日要点
+                    <Sparkles className="h-4 w-4" /> {t("intel.extractOne")}
                   </button>
                 )}
               </div>
@@ -159,7 +156,7 @@ function InvestmentNewsPanel() {
               {/* 资讯列表 */}
               <div className="space-y-2">
                 {cur.items.length === 0 ? (
-                  <p className="py-6 text-center text-sm text-muted-foreground/60">近 {data!.recent_days} 天该赛道暂无更新</p>
+                  <p className="py-6 text-center text-sm text-muted-foreground/60">{t("intel.noTrackUpdate")} ({data!.recent_days} days)</p>
                 ) : (
                   cur.items.map((it, i) => (
                     <a key={i} href={it.url} target="_blank" rel="noreferrer"
@@ -186,11 +183,14 @@ interface FeedRow { code: string; name: string; when: string; title: string; met
 const MAX_ROWS = 60;
 
 function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
+  const { t } = useI18n();
   const [codes, setCodes] = useState<string[]>(loadWatch);
   const [rows, setRows] = useState<FeedRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [depNote, setDepNote] = useState<string | null>(null);
+
+  const kindLabel = kind === "filings" ? t("intel.feedFilings") : t("intel.feedNews");
 
   const load = useCallback(async (cs: string[]) => {
     if (!cs.length) { setRows([]); return; }
@@ -230,18 +230,18 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       // 按真实时间倒序：多新闻源的时间字符串格式不统一（有无秒/斜杠日期），字典序会排乱
       const ts = (s: string) => {
         const raw = (s || "").trim();
-        let t = Date.parse(raw);
-        if (Number.isNaN(t)) t = Date.parse(raw.replace(" ", "T"));
-        return Number.isNaN(t) ? 0 : t;
+        let time = Date.parse(raw);
+        if (Number.isNaN(time)) time = Date.parse(raw.replace(" ", "T"));
+        return Number.isNaN(time) ? 0 : time;
       };
       out.sort((p, q) => ts(q.when) - ts(p.when));
       setRows(out.slice(0, MAX_ROWS));
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "加载失败");
+      setErr(e instanceof ApiError ? e.message : t("intel.errLoadFail"));
     } finally {
       setLoading(false);
     }
-  }, [kind]);
+  }, [kind, t]);
 
   useEffect(() => { const cs = loadWatch(); setCodes(cs); load(cs); }, [load]);
 
@@ -250,7 +250,7 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
   if (!codes.length) {
     return (
       <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
-        还没有关注股票。到<Link to="/daily-review" className="text-primary">「每日复盘」</Link>加自选（美股代码），这里会汇总它们的{kind === "filings" ? "申报" : "新闻"}。
+        {t("intel.noWatchHint")}<Link to="/daily-review" className="text-primary">{t("intel.goToDaily")}</Link>{t("intel.noWatchSuffix")}{kindLabel}{t("intel.noWatchTail")}
       </div>
     );
   }
@@ -259,12 +259,12 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Star className="h-3.5 w-3.5 text-primary/70" /> 关注 {codes.length} 只 · 共 {rows.length} 条{kind === "filings" ? "申报" : "新闻"}（近期）
+          <Star className="h-3.5 w-3.5 text-primary/70" /> {t("intel.feedWatching")} {codes.length} {t("watch.firms")} · {rows.length} {kindLabel} {t("intel.feedRecent")}
         </span>
         <button onClick={refresh} disabled={loading}
           className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50">
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-          {loading ? "拉取中…" : "刷新"}
+          {loading ? t("intel.fetching") : t("common.refresh")}
         </button>
       </div>
 
@@ -275,11 +275,11 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       )}
 
       {depNote ? (
-        <p className="py-6 text-center text-xs text-warning">{depNote}（安装后新闻即可用）</p>
+        <p className="py-6 text-center text-xs text-warning">{depNote} {t("intel.depNoteTail")}</p>
       ) : loading && rows.length === 0 ? (
-        <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> 正在汇总关注股的{kind === "filings" ? "申报" : "新闻"}…</p>
+        <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> {kind === "filings" ? t("intel.summarizingFilings") : t("intel.summarizingNews")}</p>
       ) : rows.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground/60">关注列表里的个股近期暂无{kind === "filings" ? "申报" : "新闻"}。</p>
+        <p className="py-8 text-center text-sm text-muted-foreground/60">{kind === "filings" ? t("intel.noFilings") : t("intel.noNews")}</p>
       ) : (
         <div className="space-y-2">
           {rows.map((r, i) => (
@@ -299,12 +299,21 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
 }
 
 export function Intel() {
+  const { t } = useI18n();
   const [tab, setTab] = useState("investment-news");
-  const cur = TABS.find((t) => t.key === tab)!;
+
+  const TABS = [
+    { key: "events", label: t("intel.tabEvents"), icon: TrendingUp, integrated: false, desc: t("intel.tabEventsDesc") },
+    { key: "filings", label: t("intel.tabFilings"), icon: FileText, integrated: false, desc: t("intel.tabFilingsDesc") },
+    { key: "news", label: t("intel.tabNews"), icon: Newspaper, integrated: false, desc: t("intel.tabNewsDesc") },
+    { key: "investment-news", label: t("intel.tabInvNews"), icon: Rss, integrated: true, desc: t("intel.tabInvNewsDesc") },
+  ];
+
+  const cur = TABS.find((item) => item.key === tab)!;
 
   return (
     <div>
-      <PageHeader title="资讯雷达" subtitle="多来源资讯中心：AI 帮你跨源捞资讯、提炼要点" />
+      <PageHeader title={t("nav.intel")} subtitle={t("intel.subtitle")} />
 
       <div className="mb-4 flex flex-wrap gap-2">
         {TABS.map(({ key, label, icon: Icon, integrated }) => (
@@ -312,7 +321,7 @@ export function Intel() {
             className={cn("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors",
               tab === key ? "bg-primary/15 font-medium text-primary shadow-glow" : "text-muted-foreground hover:bg-muted/50")}>
             <Icon className="h-4 w-4" /> {label}
-            {integrated && <span className="rounded-full bg-primary/20 px-1.5 py-0.5 text-[9px] font-medium text-primary">集成</span>}
+            {integrated && <span className="rounded-full bg-primary/20 px-1.5 py-0.5 text-[9px] font-medium text-primary">{t("intel.integrated")}</span>}
           </button>
         ))}
       </div>
@@ -332,13 +341,13 @@ export function Intel() {
         ) : (
           <>
             <p className="text-sm text-muted-foreground">{cur.desc}</p>
-            <div className="mt-4 rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">该数据源规划中——可先用右侧「Investment News」看 12 赛道公开资讯，或用「A 股公告 / 公开新闻」看关注股动态。</div>
+            <div className="mt-4 rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">{t("intel.comingSoon")}</div>
           </>
         )}
       </GlassCard>
 
       <p className="mt-3 text-[11px] text-muted-foreground/60">
-        只做公开信息聚合、不做推荐、不预测涨跌。公告 / 新闻均来自你关注列表里个股的公开披露与公开源；赛道资讯已按合规词表过滤。今日要点由你自己配置的 AI 提炼。
+        {t("intel.footerHint")}
       </p>
       <Disclaimer />
     </div>

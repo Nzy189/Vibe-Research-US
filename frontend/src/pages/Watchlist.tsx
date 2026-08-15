@@ -6,6 +6,7 @@ import { Disclaimer } from "@/components/ui/Disclaimer";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { loadWatch, saveWatch, addCodes } from "@/lib/watchlist";
 import { useLiveQuotes, isTradingHours } from "@/hooks/useLiveQuotes";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 // 美股惯例：绿涨红跌（与整个看板一致；原 A 股版是红涨，本 fork 已统一反转）。
@@ -33,6 +34,7 @@ const saveLive = (on: boolean) => {
 };
 
 export function Watchlist() {
+  const { t } = useI18n();
   const [codes, setCodes] = useState<string[]>(loadWatch);
   const [input, setInput] = useState("");
   const [hint, setHint] = useState<string | null>(null);
@@ -52,11 +54,11 @@ export function Watchlist() {
   const add = () => {
     const { next, added } = addCodes(codes, input);
     if (added === 0) {
-      setHint(input.trim() ? "没识别到新的美股代码（可能已在自选里）" : null);
+      setHint(input.trim() ? t("watch.noNew") : null);
       setInput("");
       return;
     }
-    setCodes(next); saveWatch(next); setInput(""); setHint(`已添加 ${added} 只`);
+    setCodes(next); saveWatch(next); setInput(""); setHint(`${t("watch.added")} ${added} ${t("watch.firms")}`.trim());
   };
   const remove = (c: string) => {
     const next = codes.filter((x) => x !== c);
@@ -66,29 +68,29 @@ export function Watchlist() {
   const aiContext = useMemo(
     () =>
       codes.length
-        ? "我的自选股（本地）：\n" +
+        ? "Watchlist (local):\n" +
           codes
             .map((c) => {
               const q = quotes[c];
               return q
-                ? `${q.name}(${c}) $${q.price} ${pct(q.change_pct)} 市值${q.mcap ?? "—"} 成交量${q.volume ?? "—"}`
-                : `${c}（行情未取到）`;
+                ? `${q.name}(${c}) $${q.price} ${pct(q.change_pct)} mcap=${q.mcap ?? "—"} vol=${q.volume ?? "—"}`
+                : `${c} (quote unavailable)`;
             })
             .join("\n")
-        : "还没有自选股。",
-    [codes, quotes],
+        : t("watch.aiEmpty"),
+    [codes, quotes, t],
   );
 
   return (
     <div>
       <PageHeader
-        title="自选股"
-        subtitle="批量添加、一屏总览你关注的标的。数据只存本地、不上传。"
+        title={t("nav.watchlist")}
+        subtitle={t("watch.subtitle")}
         actions={
           <div className="flex items-center gap-2">
             <button
               onClick={toggleLive}
-              title={live ? "关闭实时行情" : "开启实时行情（交易时段每 3 秒自动刷新）"}
+              title={live ? t("watch.liveOn") : t("watch.liveOff")}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors",
                 live
@@ -107,13 +109,13 @@ export function Watchlist() {
                   )}
                 />
               </span>
-              实时行情
+              {t("watch.live")}
             </button>
             {codes.length > 0 && (
               <AskAiButton
                 context={aiContext}
-                label="让 AI 读自选"
-                suggestions={["这几只里哪些估值偏高", "帮我按赛道分组看看", "各自最大的风险点是什么"]}
+                label={t("watch.askAi")}
+                suggestions={[t("watch.aiSug1"), t("watch.aiSug2"), t("watch.aiSug3")]}
               />
             )}
           </div>
@@ -122,7 +124,7 @@ export function Watchlist() {
 
       <GlassCard className="mb-4">
         <label className="mb-1.5 block text-xs text-muted-foreground">
-          批量添加 —— 粘贴一串代码即可（逗号 / 空格 / 换行都行，自动识别美股 ticker）
+          {t("watch.batchHint")}
         </label>
         <div className="flex gap-2">
           <textarea
@@ -132,14 +134,14 @@ export function Watchlist() {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) add();
             }}
             rows={2}
-            placeholder={"如：600519 000858, 002463\n300750 688017"}
+            placeholder={t("watch.ph")}
             className="flex-1 resize-y rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50"
           />
           <button
             onClick={add}
             className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-lg bg-primary/15 px-4 text-sm font-medium text-primary shadow-glow hover:bg-primary/25"
           >
-            <Plus className="h-4 w-4" /> 添加
+            <Plus className="h-4 w-4" /> {t("common.add")}
           </button>
         </div>
         {hint && <p className="mt-2 text-xs text-muted-foreground/70">{hint}</p>}
@@ -148,7 +150,7 @@ export function Watchlist() {
       <GlassCard glow>
         <div className="mb-2 flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 font-semibold">
-            <Star className="h-4 w-4 text-primary" /> 自选总览
+            <Star className="h-4 w-4 text-primary" /> {t("watch.overview")}
             <span className="text-xs font-normal text-muted-foreground">（{codes.length}）</span>
           </h3>
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground/70">
@@ -158,9 +160,9 @@ export function Watchlist() {
               <>
                 {/* 把「开着却没在刷」的原因说清楚，否则用户会以为坏了 */}
                 {live && !polling && codes.length > 0 && (
-                  <span>{isTradingHours() ? "已暂停（页面未激活）" : "非交易时段 · 已暂停"}</span>
+                  <span>{isTradingHours() ? t("watch.pausedInactive") : t("watch.pausedClosed")}</span>
                 )}
-                {polling && <span className="text-primary/80">实时 · 每 3 秒</span>}
+                {polling && <span className="text-primary/80">{t("watch.liveEvery3s")}</span>}
                 {updatedAt && (
                   <span className="font-mono">
                     {new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}
@@ -172,7 +174,7 @@ export function Watchlist() {
               onClick={refresh}
               disabled={loading}
               className="text-muted-foreground hover:text-primary"
-              title="立即刷新"
+              title={t("watch.immediateRefresh")}
             >
               <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
             </button>
@@ -180,15 +182,15 @@ export function Watchlist() {
         </div>
         {codes.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground/60">
-            还没有自选股，用上面的框粘贴一串代码批量添加。
+            {t("watch.emptyHint")}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["名称", "代码", "现价", "涨跌%", "开盘", "最高", "最低", ""].map((h) => (
-                    <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">
+                  {[t("common.name"), t("common.symbol"), t("common.price"), t("common.changePct"), t("watch.colOpen"), t("watch.colHigh"), t("watch.colLow"), ""].map((h, i) => (
+                    <th key={i} className="whitespace-nowrap px-2 py-2 font-medium">
                       {h}
                     </th>
                   ))}
@@ -210,7 +212,7 @@ export function Watchlist() {
                         <button
                           onClick={() => remove(c)}
                           className="text-muted-foreground/50 hover:text-destructive"
-                          title="移除"
+                          title={t("common.remove")}
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>

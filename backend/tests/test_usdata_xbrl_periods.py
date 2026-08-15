@@ -69,6 +69,57 @@ def test_merge_series_dedupes_overlapping_periods():
     assert len(sec.merge_series([a, b], limit=8)) == 1
 
 
+def _cumulative_year(fy, q1, h1, nine_m, fy_total):
+    """构造一个财年内的累计期序列：Q1(~90天) / H1(~180天) / 9M(~270天) / FY(~365天)。"""
+    return [
+        {"start": f"{fy-1}-10-01", "end": f"{fy-1}-12-30", "val": q1, "fy": fy, "fp": "Q1"},
+        {"start": f"{fy-1}-10-01", "end": f"{fy}-03-30", "val": h1, "fy": fy, "fp": "Q2"},
+        {"start": f"{fy-1}-10-01", "end": f"{fy}-06-29", "val": nine_m, "fy": fy, "fp": "Q3"},
+        {"start": f"{fy-1}-10-01", "end": f"{fy}-09-28", "val": fy_total, "fy": fy, "fp": "FY"},
+    ]
+
+
+def test_derive_standalone_quarters_subtracts_adjacent_periods():
+    rows = _cumulative_year(2024, q1=100, h1=220, nine_m=330, fy_total=440)
+    out = sec._derive_standalone_quarters(rows)
+    by_end = {r["end"]: r["val"] for r in out}
+    assert by_end["2023-12-30"] == 100        # Q1 本身就是单季
+    assert by_end["2024-03-30"] == 120        # H1 - Q1
+    assert by_end["2024-06-29"] == 110        # 9M - H1
+
+
+def test_derive_standalone_quarters_drops_fy_entry():
+    """FY 跨度 ~365 天，不参与推算——它会被 merge_series 的 end 去重跟 9M 撞在一起，
+    留给后续增强处理，这里不能混进来当成 Q4。"""
+    rows = _cumulative_year(2024, q1=100, h1=220, nine_m=330, fy_total=440)
+    out = sec._derive_standalone_quarters(rows)
+    assert "2024-09-28" not in {r["end"] for r in out}
+
+
+def test_derive_standalone_quarters_keeps_years_independent():
+    rows = _cumulative_year(2023, 90, 200, 300, 400) + _cumulative_year(2024, 100, 220, 330, 440)
+    out = sec._derive_standalone_quarters(rows)
+    by_fy = {}
+    for r in out:
+        by_fy.setdefault(r["fy"], []).append(r["val"])
+    assert len(by_fy[2023]) == 3 and len(by_fy[2024]) == 3
+
+
+def test_derive_standalone_quarters_skips_non_monotonic_period():
+    """累计值理应单调递增；若某期比上一期还小（数据异常），跳过而不是塞进去一个负数。"""
+    rows = _cumulative_year(2024, q1=100, h1=90, nine_m=330, fy_total=440)  # H1 < Q1，异常
+    out = sec._derive_standalone_quarters(rows)
+    ends = {r["end"] for r in out}
+    assert "2024-03-30" not in ends            # 异常的 H1-Q1 那期被跳过
+    assert "2023-12-30" in ends                # 正常的 Q1 保留
+
+
+def test_derive_standalone_quarters_passthrough_when_no_start():
+    """全是无 start 的存量类条目（资产/负债）时原样返回，不误伤。"""
+    rows = [{"end": "2024-09-28", "val": 100, "fy": 2024}]
+    assert sec._derive_standalone_quarters(rows) == rows
+
+
 @pytest.mark.live
 def test_financial_trend_returns_recent_revenue():
     """回归 Bug 2：营收必须是近几年的，不能停在 2018。"""
@@ -90,6 +141,19 @@ def test_financial_trend_revenue_is_single_quarter_not_ytd():
     assert len(vals) >= 3
     assert max(vals) < min(vals) * 2.5, (
         f"营收序列疑似财年累计而非单季：{[round(v/1e9,1) for v in vals]}")
+
+
+@pytest.mark.live
+def test_financial_trend_derives_multiple_quarters_per_year():
+    """回归 Bug 4：_derive_standalone_quarters 若排在 quarterly_only 之后跑，
+    拿到手的 H1/9M 早被滤掉，只会原样透传 Q1——8 期全是 12 月季，看着「已修复」
+    实则空转（本次会话用真实数据核对才发现，之前只有量级检查，检查不出「全是
+    同一个月」这种退化）。这里直接断言月份必须有变化。
+    """
+    out = sec.financial_trend("AAPL", 8)
+    months = {r["end"][5:7] for r in out["revenue"]}
+    assert len(months) >= 3, (
+        f"营收只覆盖 {sorted(months)} 这些月份，疑似季度推算退化成只剩 Q1：{out['revenue']}")
 
 
 @pytest.mark.live

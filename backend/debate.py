@@ -20,6 +20,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import chat
+import debate_history
 import cli_runtime
 import tools
 
@@ -316,5 +317,17 @@ def run_debate_stream(cfg: dict, code: str, rounds: int = 1):
         content = "".join(buf).strip()
         transcript.append({"stage": stage, "content": content})
         yield {"type": "stage_done", "stage": stage, "label": _STAGE_LABEL[stage], "content": content}
+
+    if transcript:
+        # 全失败（transcript 空）不存——一份没有任何真实发言的记录没有回看价值。
+        # 存历史失败不该让辩论本身报错：这是锦上添花的功能，不是主流程的一部分。
+        try:
+            debate_history.save_debate(
+                code, rounds,
+                [{"stage": s["stage"], "label": _STAGE_LABEL[s["stage"]], "content": s["content"]}
+                 for s in transcript],
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     yield {"type": "done", "code": code, "stages": transcript}

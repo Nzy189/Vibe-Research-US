@@ -172,6 +172,12 @@ export interface EarningsRow {
   symbol: string; name: string; time: string | null; eps_forecast: string | null;
 }
 
+// 辩论历史：摘要用于列表/筛选，详情才带完整发言内容（按需再拉，避免列表页把全部
+// 辩论正文一次性拖下来）。
+export interface DebateSummary { id: string; code: string; rounds: number; ts: number }
+export interface DebateStageRecord { stage: string; label: string; content: string }
+export interface DebateRecord extends DebateSummary { stages: DebateStageRecord[] }
+
 export interface RadarItem {
   title: string; url: string; time: string; source: string; summary?: string; zh?: string;
 }
@@ -232,6 +238,9 @@ export const api = {
   // 与市场无关
   radar: () => get<RadarData>("/radar"),
   radarRefresh: () => request<RadarData>("/radar/refresh", "POST"),
+  debates: () => get<DebateSummary[]>("/debates"),
+  debate: (id: string) => get<DebateRecord>(`/debates/${encodeURIComponent(id)}`),
+  deleteDebate: (id: string) => request<{ ok: boolean }>(`/debates/${encodeURIComponent(id)}`, "DELETE"),
   portfolio: () => get<PortfolioData>("/portfolio"),
   addHolding: (code: string, shares: number, cost: number) => request<PortfolioData>("/portfolio/holding", "POST", { code, shares, cost }),
   removeHolding: (code: string) => request<PortfolioData>(`/portfolio/holding?code=${code}`, "DELETE"),

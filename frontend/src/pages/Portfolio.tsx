@@ -5,15 +5,23 @@ import { GlassCard } from "@/components/ui/GlassCard";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, type PortfolioData } from "@/lib/api";
+import { useI18n, type Locale } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const REFRESH_MS = 30 * 60 * 1000; // 每半小时自动刷新
+
+// 美股惯例：绿涨红跌（与整个看板一致；原 A 股版是红涨，本 fork 已统一反转）。
 const pnlColor = (v: number) => (v > 0 ? "text-danger" : v < 0 ? "text-success" : "text-muted-foreground");
-const fmt = (v: number) => v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+const fmt = (v: number, locale: Locale) => v.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { maximumFractionDigits: 2 });
 // 单价类（现价/成本/清仓价）最多 4 位小数：ETF/基金常见 3-4 位，截断成 2 位会与市值/盈亏对不上账
-const fmtPx = (v: number) => v.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
+const fmtPx = (v: number, locale: Locale) => v.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { maximumFractionDigits: 4 });
+
+// 美股 ticker 校验：1-5 字母，可带 . 或 - 后缀（如 BRK.B, BF-B）
+const TICKER_RE = /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/;
+const cleanTicker = (raw: string) => raw.replace(/[^A-Za-z0-9.-]/g, "").toUpperCase().slice(0, 8);
 
 export function Portfolio() {
+  const { t, locale } = useI18n();
   const [data, setData] = useState<PortfolioData | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -35,28 +43,28 @@ export function Portfolio() {
       setData(manual ? await api.refreshPortfolio() : await api.portfolio());
       setErr(null);
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "加载失败");
+      setErr(e instanceof ApiError ? e.message : t("pf.errLoadFail"));
     } finally {
       if (manual) setRefreshing(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(), REFRESH_MS); // 每半小时自动刷新
-    return () => clearInterval(t);
+    const id = setInterval(() => load(), REFRESH_MS); // 每半小时自动刷新
+    return () => clearInterval(id);
   }, [load]);
 
   const add = async () => {
-    if (!/^\d{6}$/.test(code.trim())) { setErr("请输入 6 位股票代码"); return; }
+    if (!TICKER_RE.test(code.trim())) { setErr(t("pf.errBadTicker")); return; }
     const s = parseFloat(shares), c = parseFloat(cost);
-    if (!(s > 0) || !Number.isFinite(c)) { setErr("数量须大于 0，成本价请填数字（可为负）"); return; }
+    if (!(s > 0) || !Number.isFinite(c)) { setErr(t("pf.errSharesCost")); return; }
     setAdding(true); setErr(null);
     try {
       setData(await api.addHolding(code.trim(), s, c));
       setCode(""); setShares(""); setCost("");
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "添加失败");
+      setErr(e instanceof ApiError ? e.message : t("pf.errAddFail"));
     } finally {
       setAdding(false);
     }
@@ -67,16 +75,16 @@ export function Portfolio() {
   };
 
   const addClose = async () => {
-    if (!/^\d{6}$/.test(cCode.trim())) { setErr("清仓记录：请输入 6 位代码"); return; }
+    if (!TICKER_RE.test(cCode.trim())) { setErr(t("pf.errCloseTicker")); return; }
     const p = parseFloat(cPrice), s = parseFloat(cShares), c = parseFloat(cCost);
-    if (!cDate) { setErr("请选清仓日期"); return; }
-    if (!(p > 0) || !(s > 0) || !Number.isFinite(c)) { setErr("清仓价 / 股数须大于 0，成本请填数字（可为负）"); return; }
+    if (!cDate) { setErr(t("pf.errCloseDate")); return; }
+    if (!(p > 0) || !(s > 0) || !Number.isFinite(c)) { setErr(t("pf.errCloseNumbers")); return; }
     setClosing(true); setErr(null);
     try {
       setData(await api.closePosition(cCode.trim(), cDate, p, s, c));
       setCCode(""); setCDate(""); setCPrice(""); setCShares(""); setCCost("");
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "添加清仓记录失败");
+      setErr(e instanceof ApiError ? e.message : t("pf.errCloseFail"));
     } finally {
       setClosing(false);
     }
@@ -91,25 +99,25 @@ export function Portfolio() {
   const closed = data?.closed || [];
 
   const aiContext = totals
-    ? `我的持仓（本地数据）：\n` + holdings.map((h) => `${h.name}(${h.code}) ${h.shares}股 成本${h.cost} 现价${h.price} 浮盈${h.pnl}(${h.pnl_pct}%)`).join("\n") +
-      `\n汇总：市值${totals.market_value} 总浮盈${totals.pnl}(${totals.pnl_pct}%)`
-    : "我的持仓：暂无记录。";
+    ? `Portfolio (local):\n` + holdings.map((h) => `${h.name}(${h.code}) ${h.shares} shares cost=${h.cost} price=${h.price} PnL=${h.pnl}(${h.pnl_pct}%)`).join("\n") +
+      `\nSummary: market_value=${totals.market_value} total_PnL=${totals.pnl}(${totals.pnl_pct}%)`
+    : t("pf.aiContextEmpty");
 
   return (
     <div>
       <PageHeader
-        title="我的持仓"
-        subtitle="自己录、存在本地，实时看浮动盈亏"
+        title={t("nav.portfolio")}
+        subtitle={t("pf.subtitle")}
         actions={
           <div className="flex items-center gap-2">
             {holdings.length > 0 && (
-              <AskAiButton context={aiContext} label="让 AI 看我的持仓"
-                suggestions={["我的持仓集中在哪些方向", "结构上有什么风险", "帮我梳理一下"]} />
+              <AskAiButton context={aiContext} label={t("pf.askAi")}
+                suggestions={[t("pf.aiSug1"), t("pf.aiSug2"), t("pf.aiSug3")]} />
             )}
             <button onClick={() => load(true)} disabled={refreshing}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50">
               {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-              刷新
+              {t("common.refresh")}
             </button>
           </div>
         }
@@ -117,17 +125,17 @@ export function Portfolio() {
 
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-        <span>持仓<b className="text-foreground">只存在你本地</b>，不上传、不进仓库。行情每半小时自动刷新，也可手动刷新。本产品不提供标的、不给建议，只帮你把自己的账理清楚。</span>
+        <span>{t("pf.localOnly")}</span>
       </div>
 
       {/* 汇总 */}
       {totals && holdings.length > 0 && (
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            { k: "总市值", v: fmt(totals.market_value), c: "text-foreground" },
-            { k: "总成本", v: fmt(totals.cost), c: "text-foreground" },
-            { k: "浮动盈亏", v: (totals.pnl > 0 ? "+" : "") + fmt(totals.pnl), c: pnlColor(totals.pnl) },
-            { k: "盈亏比例", v: (totals.pnl_pct > 0 ? "+" : "") + totals.pnl_pct + "%", c: pnlColor(totals.pnl) },
+            { k: t("pf.totalValue"), v: fmt(totals.market_value, locale), c: "text-foreground" },
+            { k: t("pf.totalCost"), v: fmt(totals.cost, locale), c: "text-foreground" },
+            { k: t("pf.unrealizedPnl"), v: (totals.pnl > 0 ? "+" : "") + fmt(totals.pnl, locale), c: pnlColor(totals.pnl) },
+            { k: t("pf.pnlRatio"), v: (totals.pnl_pct > 0 ? "+" : "") + totals.pnl_pct + "%", c: pnlColor(totals.pnl) },
           ].map((m) => (
             <GlassCard key={m.k} className="p-3">
               <p className="text-xs text-muted-foreground">{m.k}</p>
@@ -139,29 +147,29 @@ export function Portfolio() {
 
       {/* 录入 */}
       <GlassCard className="mb-4">
-        <h3 className="mb-3 text-sm font-semibold">添加持仓</h3>
+        <h3 className="mb-3 text-sm font-semibold">{t("pf.addHolding")}</h3>
         <div className="flex flex-wrap items-end gap-2">
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">股票代码</label>
-            <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 位代码"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.tickerLabel")}</label>
+            <input value={code} onChange={(e) => setCode(cleanTicker(e.target.value))} placeholder={t("pf.tickerPh")}
               className="w-28 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">数量（股）</label>
-            <input value={shares} onChange={(e) => setShares(e.target.value.replace(/[^\d.]/g, ""))} placeholder="如 100"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.sharesLabel")}</label>
+            <input value={shares} onChange={(e) => setShares(e.target.value.replace(/[^\d.]/g, ""))} placeholder={t("pf.sharesPh")}
               className="w-28 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">成本价</label>
-            <input value={cost} onChange={(e) => setCost(e.target.value.replace(/[^\d.-]/g, "").replace(/(?!^)-/g, ""))} placeholder="如 12.5，可负"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.costLabel")}</label>
+            <input value={cost} onChange={(e) => setCost(e.target.value.replace(/[^\d.-]/g, "").replace(/(?!^)-/g, ""))} placeholder={t("pf.costPh")}
               className="w-28 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <button onClick={add} disabled={adding}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-4 py-2 text-sm font-medium text-primary shadow-glow hover:bg-primary/25 disabled:opacity-50">
-            {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} 添加
+            {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} {t("common.add")}
           </button>
         </div>
-        <p className="mt-2 text-[11px] text-muted-foreground/60">同一代码再次添加会按加权平均成本合并（加仓）。</p>
+        <p className="mt-2 text-[11px] text-muted-foreground/60">{t("pf.weightedAvgNote")}</p>
       </GlassCard>
 
       {err && (
@@ -173,18 +181,18 @@ export function Portfolio() {
       {/* 持仓表 */}
       <GlassCard glow>
         <div className="mb-2 flex items-center justify-between">
-          <h3 className="font-semibold">持仓明细</h3>
-          {data?.updated && <span className="text-xs text-muted-foreground/60">更新于 {data.updated}</span>}
+          <h3 className="font-semibold">{t("pf.holdingsDetail")}</h3>
+          {data?.updated && <span className="text-xs text-muted-foreground/60">{t("pf.updatedAt")} {data.updated}</span>}
         </div>
         {holdings.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground/60">还没有持仓记录，用上面的表单添加一笔。</p>
+          <p className="py-8 text-center text-sm text-muted-foreground/60">{t("pf.emptyHint")}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["名称", "现价", "数量", "成本", "市值", "浮动盈亏", "盈亏%", ""].map((h) => (
-                    <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
+                  {[t("common.name"), t("common.price"), t("pf.colQty"), t("pf.colCost"), t("pf.colMktValue"), t("pf.colFloatPnl"), t("pf.colPnlPct"), ""].map((h, i) => (
+                    <th key={i} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -195,14 +203,14 @@ export function Portfolio() {
                       <span className="font-medium">{h.name}</span>
                       <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{h.code}</span>
                     </td>
-                    <td className="px-2 py-2.5 font-mono">{fmtPx(h.price)}</td>
-                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmt(h.shares)}</td>
-                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmtPx(h.cost)}</td>
-                    <td className="px-2 py-2.5 font-mono">{fmt(h.market_value)}</td>
-                    <td className={cn("px-2 py-2.5 font-mono", pnlColor(h.pnl))}>{h.pnl > 0 ? "+" : ""}{fmt(h.pnl)}</td>
+                    <td className="px-2 py-2.5 font-mono">{fmtPx(h.price, locale)}</td>
+                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmt(h.shares, locale)}</td>
+                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmtPx(h.cost, locale)}</td>
+                    <td className="px-2 py-2.5 font-mono">{fmt(h.market_value, locale)}</td>
+                    <td className={cn("px-2 py-2.5 font-mono", pnlColor(h.pnl))}>{h.pnl > 0 ? "+" : ""}{fmt(h.pnl, locale)}</td>
                     <td className={cn("px-2 py-2.5 font-mono", pnlColor(h.pnl))}>{h.pnl_pct > 0 ? "+" : ""}{h.pnl_pct}%</td>
                     <td className="px-2 py-2.5">
-                      <button onClick={() => remove(h.code)} className="text-muted-foreground/50 hover:text-destructive" title="删除">
+                      <button onClick={() => remove(h.code)} className="text-muted-foreground/50 hover:text-destructive" title={t("common.remove")}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </td>
@@ -216,59 +224,59 @@ export function Portfolio() {
 
       {/* 清仓录入 */}
       <GlassCard className="mb-4 mt-6">
-        <h3 className="mb-3 text-sm font-semibold">添加清仓记录</h3>
+        <h3 className="mb-3 text-sm font-semibold">{t("pf.addClose")}</h3>
         <div className="flex flex-wrap items-end gap-2">
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">股票代码</label>
-            <input value={cCode} onChange={(e) => setCCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 位代码"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.tickerLabel")}</label>
+            <input value={cCode} onChange={(e) => setCCode(cleanTicker(e.target.value))} placeholder={t("pf.tickerPh")}
               className="w-24 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">清仓日期</label>
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.closeDate")}</label>
             <input type="date" value={cDate} onChange={(e) => setCDate(e.target.value)}
               className="rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">清仓价</label>
-            <input value={cPrice} onChange={(e) => setCPrice(e.target.value.replace(/[^\d.]/g, ""))} placeholder="卖出价"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.closePrice")}</label>
+            <input value={cPrice} onChange={(e) => setCPrice(e.target.value.replace(/[^\d.]/g, ""))} placeholder={t("pf.closePricePh")}
               className="w-24 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">股数</label>
-            <input value={cShares} onChange={(e) => setCShares(e.target.value.replace(/[^\d.]/g, ""))} placeholder="如 100"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.closeShares")}</label>
+            <input value={cShares} onChange={(e) => setCShares(e.target.value.replace(/[^\d.]/g, ""))} placeholder={t("pf.sharesPh")}
               className="w-24 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-muted-foreground">买入成本</label>
-            <input value={cCost} onChange={(e) => setCCost(e.target.value.replace(/[^\d.-]/g, "").replace(/(?!^)-/g, ""))} placeholder="成本价，可负"
+            <label className="mb-1 block text-xs text-muted-foreground">{t("pf.closeCost")}</label>
+            <input value={cCost} onChange={(e) => setCCost(e.target.value.replace(/[^\d.-]/g, "").replace(/(?!^)-/g, ""))} placeholder={t("pf.closeCostPh")}
               className="w-24 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50" />
           </div>
           <button onClick={addClose} disabled={closing}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-4 py-2 text-sm font-medium text-primary shadow-glow hover:bg-primary/25 disabled:opacity-50">
-            {closing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} 记录
+            {closing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} {t("pf.record")}
           </button>
         </div>
       </GlassCard>
 
       {/* 已清仓列表 */}
       <div className="mb-2 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-muted-foreground">已清仓</h3>
+        <h3 className="text-sm font-semibold text-muted-foreground">{t("pf.closedTitle")}</h3>
         {closed.length > 0 && data && (
           <span className="text-sm">
-            已实现盈亏合计 <b className={cn("font-mono", pnlColor(data.realized_pnl))}>{data.realized_pnl > 0 ? "+" : ""}{fmt(data.realized_pnl)}</b>
+            {t("pf.realizedTotal")} <b className={cn("font-mono", pnlColor(data.realized_pnl))}>{data.realized_pnl > 0 ? "+" : ""}{fmt(data.realized_pnl, locale)}</b>
           </span>
         )}
       </div>
       <GlassCard>
         {closed.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground/60">还没有清仓记录。卖出后在上面记一笔，作为已实现盈亏的历史。</p>
+          <p className="py-6 text-center text-sm text-muted-foreground/60">{t("pf.closedEmpty")}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["名称", "清仓日期", "清仓价", "股数", "成本", "已实现盈亏", "盈亏%", ""].map((h) => (
-                    <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
+                  {[t("common.name"), t("pf.closeDate"), t("pf.closePrice"), t("pf.closeShares"), t("pf.colCost"), t("pf.colFloatPnl"), t("pf.colPnlPct"), ""].map((h, i) => (
+                    <th key={i} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -280,13 +288,13 @@ export function Portfolio() {
                       <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{c.code}</span>
                     </td>
                     <td className="px-2 py-2.5 font-mono text-muted-foreground">{c.date}</td>
-                    <td className="px-2 py-2.5 font-mono">{fmtPx(c.price)}</td>
-                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmt(c.shares)}</td>
-                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmtPx(c.cost)}</td>
-                    <td className={cn("px-2 py-2.5 font-mono", pnlColor(c.pnl))}>{c.pnl > 0 ? "+" : ""}{fmt(c.pnl)}</td>
+                    <td className="px-2 py-2.5 font-mono">{fmtPx(c.price, locale)}</td>
+                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmt(c.shares, locale)}</td>
+                    <td className="px-2 py-2.5 font-mono text-muted-foreground">{fmtPx(c.cost, locale)}</td>
+                    <td className={cn("px-2 py-2.5 font-mono", pnlColor(c.pnl))}>{c.pnl > 0 ? "+" : ""}{fmt(c.pnl, locale)}</td>
                     <td className={cn("px-2 py-2.5 font-mono", pnlColor(c.pnl))}>{c.pnl_pct > 0 ? "+" : ""}{c.pnl_pct}%</td>
                     <td className="px-2 py-2.5">
-                      <button onClick={() => removeClosed(i)} className="text-muted-foreground/50 hover:text-destructive" title="删除">
+                      <button onClick={() => removeClosed(i)} className="text-muted-foreground/50 hover:text-destructive" title={t("common.remove")}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </td>
