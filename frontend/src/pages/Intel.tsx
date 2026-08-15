@@ -7,14 +7,14 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
-import { api, ApiError, type RadarData, type Industry, type Announcement, type NewsItem } from "@/lib/api";
+import { api, ApiError, type RadarData, type Industry, type Filing, type NewsItem } from "@/lib/api";
 import { loadWatch } from "@/lib/watchlist";
 import { hasLlm, chatStream } from "@/lib/llm";
 import { cn } from "@/lib/utils";
 
 const TABS = [
   { key: "events", label: "事件概率", icon: TrendingUp, integrated: false, desc: "全球宏观预期概率（公开数据、免登录只读），后续接入" },
-  { key: "filings", label: "A股公告", icon: FileText, integrated: false, desc: "汇总关注列表里各个股的近期公告（东财公开披露）" },
+  { key: "filings", label: "SEC 申报", icon: FileText, integrated: false, desc: "汇总关注列表里各个股的近期 SEC 申报（10-K / 10-Q / 8-K）" },
   { key: "news", label: "公开新闻", icon: Newspaper, integrated: false, desc: "汇总关注列表里各个股的近期新闻（公开源）" },
   { key: "investment-news", label: "Investment News", icon: Rss, integrated: true, desc: "12 赛道全球公开 RSS 资讯（集成自 investment-news 仓库）" },
 ];
@@ -206,11 +206,12 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       const out: FeedRow[] = [];
       if (kind === "filings") {
         const res = await Promise.all(
-          cs.map((c) => api.announcements(c).then((a) => ({ c, a })).catch(() => ({ c, a: [] as Announcement[] }))),
+          cs.map((c) => api.filings(c, "10-K,10-Q,8-K", 15)
+            .then((a) => ({ c, a })).catch(() => ({ c, a: [] as Filing[] }))),
         );
         for (const { c, a } of res)
           for (const x of a)
-            out.push({ code: c, name: nameOf[c] || c, when: x.date, title: x.title.replace(/^[^:：]*[:：]/, ""), meta: x.type, url: x.url });
+            out.push({ code: c, name: nameOf[c] || c, when: x.filed, title: x.title || x.form, meta: x.form, url: x.url });
       } else {
         let dep: string | null = null;
         const res = await Promise.all(
@@ -223,7 +224,7 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
         );
         for (const { c, n } of res)
           for (const x of n)
-            out.push({ code: c, name: nameOf[c] || c, when: x.发布时间 || "", title: x.新闻标题 || "", url: x.新闻链接 });
+            out.push({ code: c, name: nameOf[c] || c, when: x.time || "", title: x.title || "", meta: x.publisher || undefined, url: x.link || undefined });
         if (dep && out.length === 0) setDepNote(dep);
       }
       // 按真实时间倒序：多新闻源的时间字符串格式不统一（有无秒/斜杠日期），字典序会排乱
@@ -249,7 +250,7 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
   if (!codes.length) {
     return (
       <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
-        还没有关注股票。到<Link to="/daily-review" className="text-primary">「每日复盘」</Link>加自选（6 位代码），这里会汇总它们的{kind === "filings" ? "公告" : "新闻"}。
+        还没有关注股票。到<Link to="/daily-review" className="text-primary">「每日复盘」</Link>加自选（美股代码），这里会汇总它们的{kind === "filings" ? "申报" : "新闻"}。
       </div>
     );
   }
@@ -258,7 +259,7 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Star className="h-3.5 w-3.5 text-primary/70" /> 关注 {codes.length} 只 · 共 {rows.length} 条{kind === "filings" ? "公告" : "新闻"}（近期）
+          <Star className="h-3.5 w-3.5 text-primary/70" /> 关注 {codes.length} 只 · 共 {rows.length} 条{kind === "filings" ? "申报" : "新闻"}（近期）
         </span>
         <button onClick={refresh} disabled={loading}
           className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50">
@@ -276,9 +277,9 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       {depNote ? (
         <p className="py-6 text-center text-xs text-warning">{depNote}（安装后新闻即可用）</p>
       ) : loading && rows.length === 0 ? (
-        <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> 正在汇总关注股的{kind === "filings" ? "公告" : "新闻"}…</p>
+        <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> 正在汇总关注股的{kind === "filings" ? "申报" : "新闻"}…</p>
       ) : rows.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground/60">关注列表里的个股近期暂无{kind === "filings" ? "公告" : "新闻"}。</p>
+        <p className="py-8 text-center text-sm text-muted-foreground/60">关注列表里的个股近期暂无{kind === "filings" ? "申报" : "新闻"}。</p>
       ) : (
         <div className="space-y-2">
           {rows.map((r, i) => (

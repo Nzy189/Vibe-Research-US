@@ -1,6 +1,6 @@
-"""Vibe-Research MCP server —— 把 A股数据工具暴露给 Claude Code 等 agent。
+"""Vibe-Research MCP server —— 把美股数据工具暴露给 Claude Code 等 agent。
 
-零第三方依赖（纯标准库 JSON-RPC over stdio），复用 astock 数据层 +
+零第三方依赖（纯标准库 JSON-RPC over stdio），复用 usdata 数据层 +
 chat.py 里的工具定义。给「订阅接入 / 高手」通道用：agent 用自己的
 订阅额度直接调数据、多步分析，不占本产品成本。
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import sys
 
-import chat  # 复用 TOOLS 定义 + _exec_tool 执行逻辑（内含 astock）
+import chat  # 复用 TOOLS 定义 + _exec_tool 执行逻辑（内含 usdata）
 
 from version import read_version
 

@@ -1,65 +1,79 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Sparkles, Loader2, AlertCircle, RefreshCw, Gauge, ArrowDownUp, TrendingUp, TrendingDown, Plus, X, Flame, BarChart3, Globe } from "lucide-react";
+import {
+  Sparkles, Loader2, AlertCircle, RefreshCw, Gauge, TrendingUp,
+  Plus, X, LayoutGrid, CalendarClock, Percent,
+} from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { Disclaimer } from "@/components/ui/Disclaimer";
-import { api, ApiError, type IndexQuote, type Quote, type MarketOverview, type ShortTermEmotion, type TurnoverTop, type GlobalIndex } from "@/lib/api";
+import {
+  api, ApiError,
+  type IndexQuote, type Quote, type SectorEtf, type Breadth,
+  type EarningsRow, type YieldCurve,
+} from "@/lib/api";
 import { hasLlm, chatStream } from "@/lib/llm";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
 import { loadWatch, saveWatch, addCodes } from "@/lib/watchlist";
-import { useI18n, type Locale } from "@/lib/i18n";
+import { useI18n, type Locale, type MessageKey } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-// A股红涨绿跌。全球市场（美股/港股指数）**也沿用红涨**——与整个看板及东财等中国平台一致，
-// 对中国用户最不易看错（Simon 2026-07-05 确认；非国际绿涨惯例，是有意选择，勿改）。
-const pctColor = (p: number) => (p > 0 ? "text-danger" : p < 0 ? "text-success" : "text-muted-foreground");
+// 美股惯例：绿涨红跌。与原项目的 A 股「红涨绿跌」相反——这是刻意反转的，
+// 面向美股读者若沿用红涨会直接读反方向。
+const pctColor = (p: number | null) =>
+  p == null ? "text-muted-foreground" : p > 0 ? "text-success" : p < 0 ? "text-danger" : "text-muted-foreground";
 
-const fmt = (v: number, locale: Locale) =>
-  v.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { maximumFractionDigits: 2 });
+const fmt = (v: number, locale: Locale, digits = 2) =>
+  v.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { maximumFractionDigits: digits });
 
-// 大额金额。**不能直译单位**：中文「亿」是 10^8，英文没有对应量级，得换成 B（10^9），
-// 除数随之不同。照搬 `${v/1e8} B` 会让所有金额差 10 倍。
-const money = (v: number | null, locale: Locale) => {
-  if (v == null) return "—";
-  return locale === "zh" ? `${fmt(v / 1e8, locale)} 亿` : `${fmt(v / 1e9, locale)}B`;
+const pct = (p: number | null) => (p == null ? "—" : `${p > 0 ? "+" : ""}${p}%`);
+
+const SESSION_KEY: Record<string, MessageKey> = {
+  pre: "daily.session.pre",
+  open: "daily.session.open",
+  after: "daily.session.after",
+  closed: "daily.session.closed",
 };
 
 export function DailyReview() {
   const { t, locale } = useI18n();
   const [indices, setIndices] = useState<IndexQuote[]>([]);
   const [idxErr, setIdxErr] = useState(false);
+  const [sectors, setSectors] = useState<SectorEtf[]>([]);
+  const [breadth, setBreadth] = useState<Breadth | null>(null);
+  const [session, setSession] = useState<string>("closed");
+  const [earnings, setEarnings] = useState<EarningsRow[]>([]);
+  const [curve, setCurve] = useState<YieldCurve | null>(null);
+
   const [review, setReview] = useState("");
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewErr, setReviewErr] = useState<string | null>(null);
   const [needConfig, setNeedConfig] = useState(false);
-  const [overview, setOverview] = useState<MarketOverview | null>(null);
-  const [emotion, setEmotion] = useState<ShortTermEmotion | null>(null);
-  const [turnover, setTurnover] = useState<TurnoverTop | null>(null);
-  const [globalIdx, setGlobalIdx] = useState<GlobalIndex[]>([]);
-  // 关注股票（自选，存本地）
+
+  // 自选股（存本地）
   const [watchCodes, setWatchCodes] = useState<string[]>(loadWatch);
   const [watchQuotes, setWatchQuotes] = useState<Record<string, Quote>>({});
   const [watchInput, setWatchInput] = useState("");
   const [watchLoading, setWatchLoading] = useState(false);
 
-  // 各数据块请求是否已结束：区分「加载中」与「数据源暂不可用」（非交易时段/被限流时后端返回空）
+  // 各块请求是否已结束：区分「加载中」与「数据源暂不可用」
   const [ovDone, setOvDone] = useState(false);
-  const [emoDone, setEmoDone] = useState(false);
-  const [toDone, setToDone] = useState(false);
+  const [earnDone, setEarnDone] = useState(false);
+  const [curveDone, setCurveDone] = useState(false);
 
-  const loadIndices = () => {
+  const loadAll = () => {
     api.indices().then(setIndices).catch(() => setIdxErr(true));
-    api.globalIndices().then(setGlobalIdx).catch(() => {});
-    api.marketOverview().then(setOverview).catch(() => {}).finally(() => setOvDone(true));
-    api.emotion().then(setEmotion).catch(() => {}).finally(() => setEmoDone(true));
-    api.turnoverTop().then(setTurnover).catch(() => {}).finally(() => setToDone(true));
+    api.marketOverview()
+      .then((d) => { setSectors(d.sectors); setBreadth(d.breadth); setSession(d.session); })
+      .catch(() => {})
+      .finally(() => setOvDone(true));
+    api.earningsCalendar().then(setEarnings).catch(() => {}).finally(() => setEarnDone(true));
+    api.yieldCurve(5).then(setCurve).catch(() => {}).finally(() => setCurveDone(true));
   };
 
-  // 数据块占位：请求没回来 = 加载中；回来了但为空 = 数据源暂不可用（别让用户干等）
   const pending = (done: boolean) => (
     <p className="py-4 text-center text-sm text-muted-foreground/60">
       {done ? t("common.noData") : t("common.loading")}
@@ -72,13 +86,13 @@ export function DailyReview() {
     api.quote(codes.join(",")).then(setWatchQuotes).catch(() => {}).finally(() => setWatchLoading(false));
   };
 
+  // 长期持有场景不做盘中轮询：数据日频变化，定时刷新只是徒增请求。
   useEffect(() => {
-    loadIndices();
+    loadAll();
     refreshWatch(loadWatch());
   }, []);
 
   const addWatch = () => {
-    // 支持一次粘贴多只（逗号 / 空格分隔）；全部无效或重复则清空输入、无副作用。
     const { next, added } = addCodes(watchCodes, watchInput);
     setWatchInput("");
     if (!added) return;
@@ -94,8 +108,7 @@ export function DailyReview() {
     { year: "numeric", month: "2-digit", day: "2-digit" });
 
   const dataSummary = indices.length
-    ? indices.map((i) => `${i.name} ${i.price} (${i.change_pct > 0 ? "+" : ""}${i.change_pct}%)`)
-        .join(locale === "zh" ? "；" : "; ")
+    ? indices.map((i) => `${i.name} ${i.price} (${pct(i.change_pct)})`).join(locale === "zh" ? "；" : "; ")
     : t("daily.indicesMissing");
 
   const aiContext = `${t("daily.dataSummaryLabel")}: ${dataSummary}`;
@@ -106,7 +119,6 @@ export function DailyReview() {
     if (!hasLlm()) { setNeedConfig(true); return; }
     setReviewLoading(true);
     setReview("");
-    // 提示词跟随界面语言：界面切英文却让模型回中文，读起来是割裂的。
     const prompt =
       `${t("daily.aiPromptPrefix")}\n${dataSummary}\n\n` +
       `${t("daily.aiPrompt")}${t("common.disclaimer")}`;
@@ -121,18 +133,8 @@ export function DailyReview() {
     }
   };
 
-  const sentiment = overview?.sentiment;
-  const sectors = overview?.sectors || [];
-  const sentCells = sentiment ? [
-    { k: t("daily.advancers"), v: sentiment.up, up: true },
-    { k: t("daily.decliners"), v: sentiment.down, up: false },
-    { k: t("daily.unchanged"), v: sentiment.flat, up: null },
-    { k: t("sh.limitUp"), v: sentiment.zt, up: true },
-    { k: t("sh.realLimitUp"), v: sentiment.zt_real, up: true },
-    { k: t("sh.limitDown"), v: sentiment.dt, up: false },
-    { k: t("sh.realLimitDown"), v: sentiment.dt_real, up: false },
-    { k: t("sh.activity"), v: sentiment.active, up: null },
-  ] : [];
+  const watchSet = new Set(watchCodes.map((c) => c.toUpperCase()));
+  const latest = curve?.rows?.[0];
 
   return (
     <div>
@@ -148,50 +150,39 @@ export function DailyReview() {
         }
       />
 
-      {/* 1. 大盘指数（实时） */}
-      <div className="mb-3 flex items-center justify-between">
+      {/* 1. 指数 + 当前时段 */}
+      <div className="mb-3 flex items-center gap-2">
         <h3 className="text-sm font-semibold text-muted-foreground">{t("daily.indices")}</h3>
-        <button onClick={loadIndices} className="text-muted-foreground hover:text-primary" title={t("common.refresh")}><RefreshCw className="h-3.5 w-3.5" /></button>
+        <span className={cn(
+          "rounded px-1.5 py-0.5 text-[11px]",
+          session === "open" ? "bg-success/15 text-success" : "bg-muted/40 text-muted-foreground",
+        )}>
+          {t(SESSION_KEY[session] ?? "daily.session.closed")} · {t("daily.nyTime")}
+        </span>
+        <button onClick={loadAll} className="ml-auto text-muted-foreground hover:text-primary" title={t("common.refresh")}>
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
       </div>
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
         {indices.length === 0
-          ? [1, 2, 3, 4].map((i) => (
+          ? [1, 2, 3, 4, 5].map((i) => (
               <GlassCard key={i} className="p-3">
                 <p className="text-xs text-muted-foreground">{idxErr ? t("common.noQuote") : t("common.loading")}</p>
                 <p className="mt-1 font-mono text-lg font-bold text-muted-foreground/40">—</p>
               </GlassCard>
             ))
           : indices.map((i) => (
-              <GlassCard key={i.name} className="p-3">
+              <GlassCard key={i.key} className="p-3">
                 <p className="truncate text-xs text-muted-foreground">{i.name}</p>
-                <p className={cn("mt-1 font-mono text-lg font-bold", pctColor(i.change_pct))}>{i.price}</p>
-                <p className={cn("text-xs", pctColor(i.change_pct))}>{i.change_pct > 0 ? "+" : ""}{i.change_pct}%</p>
+                <p className={cn("mt-1 font-mono text-lg font-bold", pctColor(i.change_pct))}>
+                  {i.price == null ? "—" : fmt(i.price, locale)}
+                </p>
+                <p className={cn("text-xs", pctColor(i.change_pct))}>{pct(i.change_pct)}</p>
               </GlassCard>
             ))}
       </div>
 
-      {/* 1b. 全球市场（隔夜外围脸色：A 股常看美股 / 港股） */}
-      {globalIdx.length > 0 && (
-        <>
-          <div className="mb-3 flex items-center gap-2">
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><Globe className="h-4 w-4" /> {t("daily.global")}</h3>
-            <span className="text-[11px] text-muted-foreground/50">{t("daily.globalSub")}</span>
-          </div>
-          <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
-            {globalIdx.map((g) => (
-              <GlassCard key={g.key} className="p-3">
-                <p className="truncate text-xs text-muted-foreground">{g.name} <span className="text-muted-foreground/40">{g.region}</span></p>
-                <p className={cn("mt-1 font-mono text-lg font-bold", g.change_pct == null ? "text-foreground" : pctColor(g.change_pct))}>{g.price ?? "—"}</p>
-                <p className={cn("text-xs", g.change_pct == null ? "text-muted-foreground" : pctColor(g.change_pct))}>
-                  {g.change_pct == null ? "—" : `${g.change_pct > 0 ? "+" : ""}${g.change_pct}%`}
-                </p>
-              </GlassCard>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* 2. 关注股票（自选） */}
+      {/* 2. 自选股 */}
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-sm font-semibold text-muted-foreground">{t("daily.watched")}</h3>
         {watchCodes.length > 0 && (
@@ -204,10 +195,10 @@ export function DailyReview() {
         <div className="mb-3 flex gap-2">
           <input
             value={watchInput}
-            onChange={(e) => setWatchInput(e.target.value.replace(/[^\d,\s]/g, "").slice(0, 80))}
+            onChange={(e) => setWatchInput(e.target.value.replace(/[^A-Za-z0-9.\-,\s]/g, "").slice(0, 80))}
             onKeyDown={(e) => e.key === "Enter" && addWatch()}
             placeholder={t("daily.watchedAddPlaceholder")}
-            className="w-60 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50"
+            className="w-72 rounded-lg border border-border bg-black/20 px-3 py-2 text-sm uppercase outline-none focus:border-primary/50"
           />
           <button onClick={addWatch}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-4 py-2 text-sm font-medium text-primary shadow-glow hover:bg-primary/25">
@@ -219,18 +210,22 @@ export function DailyReview() {
         ) : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {watchCodes.map((c) => {
-              const q = watchQuotes[c];
+              const q = watchQuotes[c.toUpperCase()];
               return (
                 <div key={c} className="group relative rounded-lg bg-muted/25 p-3">
                   <button onClick={() => removeWatch(c)} title={t("common.remove")}
                     className="absolute right-1.5 top-1.5 text-muted-foreground/40 opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100">
                     <X className="h-3.5 w-3.5" />
                   </button>
-                  <p className="truncate text-xs text-muted-foreground">{q?.name || c}</p>
-                  <p className={cn("mt-1 font-mono text-lg font-bold", q ? pctColor(q.change_pct) : "text-muted-foreground/40")}>{q ? q.price : "—"}</p>
-                  <p className={cn("text-xs", q ? pctColor(q.change_pct) : "text-muted-foreground/40")}>
-                    {q ? `${q.change_pct > 0 ? "+" : ""}${q.change_pct}%` : c}
-                  </p>
+                  <Link to={`/stock-data?symbol=${c}`} className="block">
+                    <p className="truncate text-xs text-muted-foreground">{q?.name || c}</p>
+                    <p className={cn("mt-1 font-mono text-lg font-bold", q ? pctColor(q.change_pct) : "text-muted-foreground/40")}>
+                      {q?.price == null ? "—" : fmt(q.price, locale)}
+                    </p>
+                    <p className={cn("text-xs", q ? pctColor(q.change_pct) : "text-muted-foreground/40")}>
+                      {q ? pct(q.change_pct) : c}
+                    </p>
+                  </Link>
                 </div>
               );
             })}
@@ -238,7 +233,7 @@ export function DailyReview() {
         )}
       </GlassCard>
 
-      {/* 3. AI 当日复盘 */}
+      {/* 3. AI 复盘 */}
       <GlassCard glow className="mb-6">
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 font-semibold"><Sparkles className="h-4 w-4 text-primary" /> {t("daily.aiRecap")}</h3>
@@ -269,222 +264,106 @@ export function DailyReview() {
         ) : null}
       </GlassCard>
 
-      {/* 4. 市场情绪 */}
+      {/* 4. 板块表现 + 宽度 */}
       <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><Gauge className="h-4 w-4" /> {t("daily.sentiment")}</h3>
-        {sentiment?.date && <span className="text-[11px] text-muted-foreground/50">{sentiment.date}</span>}
-      </div>
-      <GlassCard className="mb-6">
-        {!sentiment?.breadth ? (
-          pending(ovDone)
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {[
-                { k: t("daily.breadth"), v: sentiment.breadth, hint: t("sh.speculationScale") },
-                { k: t("sh.speculation"), v: sentiment.speculation, hint: t("sh.activityScale") },
-              ].map((m) => (
-                <div key={m.k} className="rounded-lg bg-muted/25 p-4">
-                  <p className="text-xs text-muted-foreground">{m.k}</p>
-                  <p className="mt-1 text-2xl font-bold text-primary">{m.v}</p>
-                  <p className="mt-1 text-[11px] text-muted-foreground/60">{m.hint}</p>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 grid grid-cols-4 gap-2">
-              {sentCells.map((c) => (
-                <div key={c.k} className="rounded-lg bg-muted/20 p-2 text-center">
-                  <p className="truncate text-[11px] text-muted-foreground">{c.k}</p>
-                  <p className={cn("mt-0.5 font-mono text-sm font-bold", c.up === null ? "text-foreground" : c.up ? "text-danger" : "text-success")}>{c.v}</p>
-                </div>
-              ))}
-            </div>
-          </>
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><LayoutGrid className="h-4 w-4" /> {t("daily.sectorPerf")}</h3>
+        <span className="text-[11px] text-muted-foreground/50">{t("daily.sectorPerfSub")}</span>
+        {breadth && breadth.total > 0 && (
+          <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground/60">
+            <Gauge className="h-3.5 w-3.5" />
+            <span className="text-success">{breadth.up}</span>
+            <span className="text-muted-foreground/40">/</span>
+            <span className="text-danger">{breadth.down}</span>
+            <span>{t("daily.breadthSub")}</span>
+          </span>
         )}
-      </GlassCard>
-
-      {/* 4b. 短线情绪（连板梯队 / 打板情绪，聚合口径零个股名） */}
-      <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><Flame className="h-4 w-4" /> {t("sh.shortTermMood")}</h3>
-        <span className="text-[11px] text-muted-foreground/50">{t("sh.shortTermMoodSub")}</span>
-        {emotion?.date && <span className="ml-auto text-[11px] text-muted-foreground/50">{emotion.date}</span>}
       </div>
       <GlassCard className="mb-6">
-        {!emotion || emotion.zt_count === undefined ? (
-          pending(emoDone)
-        ) : (
-          <>
-            {/* 关键计数 */}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {[
-                { k: t("sh.limitUp"), v: `${emotion.zt_count}`, cls: "text-danger" },
-                { k: t("sh.limitDown"), v: `${emotion.dt_count}`, cls: "text-success" },
-                { k: t("sh.maxStreak"), v: `${emotion.max_boards}${t("sh.boardsUnit")}`, cls: "text-primary" },
-                { k: t("sh.streak2plus"), v: `${emotion.lianban_count} ${t("common.firms")}`, cls: "text-primary" },
-              ].map((c) => (
-                <div key={c.k} className="rounded-lg bg-muted/25 p-3 text-center">
-                  <p className="text-[11px] text-muted-foreground">{c.k}</p>
-                  <p className={cn("mt-0.5 font-mono text-xl font-bold", c.cls)}>{c.v}</p>
-                </div>
-              ))}
-            </div>
-            {/* 打板情绪比率 */}
-            <div className="mt-2 grid grid-cols-3 gap-2">
-              {[
-                { k: t("sh.sealRate"), v: emotion.seal_rate, hint: t("sh.sealRateSub"), strong: true },
-                { k: t("sh.brokenRate"), v: emotion.break_rate, hint: t("sh.brokenRateSub"), strong: false },
-                { k: t("sh.promoteRate"), v: emotion.promotion_rate, hint: t("sh.promoteRateSub"), strong: true },
-              ].map((c) => (
-                <div key={c.k} className="rounded-lg bg-muted/20 p-2.5 text-center">
-                  <p className="text-[11px] text-muted-foreground">{c.k}</p>
-                  <p className={cn("mt-0.5 font-mono text-sm font-bold", c.strong ? "text-danger" : "text-success")}>
-                    {c.v == null ? "—" : `${(c.v * 100).toFixed(1)}%`}
-                  </p>
-                  <p className="mt-0.5 text-[10px] text-muted-foreground/50">{c.hint}</p>
-                </div>
-              ))}
-            </div>
-            {/* 连板股清单（2 板以上，客观公开榜单） */}
-            <div className="mt-3">
-              <p className="mb-1.5 text-[11px] text-muted-foreground">{t("sh.streakSub")}</p>
-              {emotion.lianban_stocks.length === 0 ? (
-                <p className="text-xs text-muted-foreground/50">{t("sh.streakNone")}</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                        {[t("common.name"), t("sh.streak"), t("common.price"), t("sh.limitUpPct"),
-                          t("common.turnover"), t("common.floatMcap"), t("common.concept")].map((h) => (
-                          <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {emotion.lianban_stocks.map((s) => (
-                        <tr key={s.code} className="border-b border-border/30">
-                          <td className="px-2 py-2"><span className="font-medium">{s.name}</span> <span className="text-xs text-muted-foreground/50">{s.code}</span></td>
-                          <td className="whitespace-nowrap px-2 py-2 font-mono font-bold text-primary">{s.boards}{t("sh.boardsUnit")}</td>
-                          <td className="px-2 py-2 font-mono">{s.price}</td>
-                          <td className="px-2 py-2 font-mono text-danger">+{s.pct}%</td>
-                          <td className="whitespace-nowrap px-2 py-2 font-mono text-muted-foreground">{money(s.amount, locale)}</td>
-                          <td className="whitespace-nowrap px-2 py-2 font-mono text-muted-foreground">{money(s.float_cap, locale)}</td>
-                          <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">{s.industry}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </>
-        )}
-      </GlassCard>
-
-      {/* 4c. 全市场成交额 TOP20（客观公开榜单） */}
-      <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><BarChart3 className="h-4 w-4" /> {t("daily.turnoverTop")}</h3>
-        <span className="text-[11px] text-muted-foreground/50">{t("common.objectiveList")}</span>
-        {turnover?.updated && <span className="ml-auto text-[11px] text-muted-foreground/50">{turnover.updated}</span>}
-      </div>
-      <GlassCard className="mb-6">
-        {!turnover || turnover.stocks.length === 0 ? (
-          pending(toDone)
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {[t("common.rank"), t("common.name"), t("common.price"), t("common.changePct"),
-                    t("common.turnover"), t("common.mcap"), t("common.industry")].map((h) => (
-                    <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {turnover.stocks.map((s, i) => (
-                  <tr key={s.code} className="border-b border-border/30">
-                    <td className="px-2 py-2 font-mono text-xs text-muted-foreground/50">{i + 1}</td>
-                    <td className="px-2 py-2"><span className="font-medium">{s.name}</span> <span className="text-xs text-muted-foreground/50">{s.code}</span></td>
-                    <td className="px-2 py-2 font-mono">{s.price ?? "—"}</td>
-                    <td className={cn("px-2 py-2 font-mono", s.pct == null ? "text-muted-foreground" : pctColor(s.pct))}>
-                      {s.pct == null ? "—" : `${s.pct > 0 ? "+" : ""}${s.pct}%`}
-                    </td>
-                    <td className="whitespace-nowrap px-2 py-2 font-mono">{money(s.amount, locale)}</td>
-                    <td className="whitespace-nowrap px-2 py-2 font-mono text-muted-foreground">{money(s.mcap, locale)}</td>
-                    <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">{s.industry}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {sectors.length === 0 ? pending(ovDone) : (
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+            {sectors.map((s) => (
+              <div key={s.symbol} className="rounded-lg bg-muted/25 p-2.5">
+                <p className="truncate text-[11px] text-muted-foreground" title={s.name_en}>
+                  {locale === "zh" ? s.name : s.name_en}
+                </p>
+                <p className="font-mono text-[10px] text-muted-foreground/50">{s.symbol}</p>
+                <p className={cn("mt-1 font-mono text-sm font-bold", pctColor(s.change_pct))}>{pct(s.change_pct)}</p>
+              </div>
+            ))}
           </div>
         )}
       </GlassCard>
 
-      {/* 5. 板块资金趋势榜（行业） */}
+      {/* 5. 财报日历 */}
       <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><TrendingUp className="h-4 w-4" /> {t("daily.sectorFlow")}</h3>
-        <span className="text-[11px] text-muted-foreground/50">{t("daily.sectorFlowSort")}</span>
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><CalendarClock className="h-4 w-4" /> {t("daily.earnings")}</h3>
+        <span className="text-[11px] text-muted-foreground/50">{t("daily.earningsSub")}</span>
       </div>
       <GlassCard className="mb-6">
-        {sectors.length === 0 ? (
-          pending(ovDone)
+        {earnings.length === 0 ? (
+          earnDone ? <p className="py-4 text-center text-sm text-muted-foreground/60">{t("daily.earningsEmpty")}</p> : pending(false)
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {[t("common.industry"), t("common.changePct"), t("daily.netInflowToday"),
-                    t("common.inflow"), t("common.outflow"), t("common.count")].map((h) => (
-                    <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sectors.slice(0, 15).map((s) => (
-                  <tr key={s.name} className="border-b border-border/30">
-                    <td className="px-2 py-2 font-medium">{s.name}</td>
-                    <td className={cn("px-2 py-2 font-mono", pctColor(s.pct))}>{s.pct > 0 ? "+" : ""}{s.pct}%</td>
-                    <td className={cn("px-2 py-2 font-mono", pctColor(s.net))}>{s.net > 0 ? "+" : ""}{money(s.net * 1e8, locale)}</td>
-                    <td className="px-2 py-2 font-mono text-muted-foreground">{fmt(s.inflow, locale)}</td>
-                    <td className="px-2 py-2 font-mono text-muted-foreground">{fmt(s.outflow, locale)}</td>
-                    <td className="px-2 py-2 font-mono text-muted-foreground">{s.firms}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+            {/* 自选股排前面——长期持有最关心的就是自己那几只什么时候出财报 */}
+            {[...earnings]
+              .sort((a, b) => Number(watchSet.has(b.symbol)) - Number(watchSet.has(a.symbol)))
+              .slice(0, 24)
+              .map((e) => {
+                const mine = watchSet.has(e.symbol);
+                return (
+                  <Link key={e.symbol} to={`/stock-data?symbol=${e.symbol}`}
+                    className={cn("rounded-lg p-2.5 transition-colors",
+                      mine ? "bg-primary/15 ring-1 ring-primary/30" : "bg-muted/25 hover:bg-muted/40")}>
+                    <p className={cn("font-mono text-sm font-bold", mine ? "text-primary" : "text-foreground")}>{e.symbol}</p>
+                    <p className="truncate text-[11px] text-muted-foreground" title={e.name}>{e.name}</p>
+                    <p className="mt-0.5 text-[10px] text-muted-foreground/60">
+                      {t("daily.epsForecast")} {e.eps_forecast || "—"}
+                    </p>
+                  </Link>
+                );
+              })}
           </div>
         )}
       </GlassCard>
 
-      {/* 6. 资金轮动 */}
+      {/* 6. 利率环境 */}
       <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><ArrowDownUp className="h-4 w-4" /> {t("daily.rotation")}</h3>
-        <span className="text-[11px] text-muted-foreground/50">{t("daily.sectorFlowSub")}</span>
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground"><Percent className="h-4 w-4" /> {t("daily.macro")}</h3>
+        <span className="text-[11px] text-muted-foreground/50">{t("daily.macroSub")}</span>
+        {latest && <span className="ml-auto text-[11px] text-muted-foreground/50">{latest.date}</span>}
       </div>
-      <div className="mb-2 grid gap-4 md:grid-cols-2">
-        {[
-          { title: t("daily.inflowTop"), icon: TrendingUp, color: "text-danger", rows: sectors.slice(0, 6) },
-          { title: t("daily.outflowTop"), icon: TrendingDown, color: "text-success", rows: [...sectors].slice(-6).reverse() },
-        ].map((col) => (
-          <GlassCard key={col.title}>
-            <h4 className={cn("mb-3 flex items-center gap-1.5 text-sm font-semibold", col.color)}><col.icon className="h-4 w-4" /> {col.title}</h4>
-            {col.rows.length === 0 ? (
-              pending(ovDone)
-            ) : (
-              <div className="space-y-1.5">
-                {col.rows.map((s, i) => (
-                  <div key={s.name} className="flex items-center gap-3 border-b border-border/30 pb-1.5 text-sm last:border-0">
-                    <span className="w-5 text-xs text-muted-foreground/50">{i + 1}</span>
-                    <span className="flex-1 truncate">{s.name}</span>
-                    <span className={cn("font-mono text-xs", pctColor(s.pct))}>{s.pct > 0 ? "+" : ""}{s.pct}%</span>
-                    <span className={cn("w-20 text-right font-mono text-xs", pctColor(s.net))}>{s.net > 0 ? "+" : ""}{money(s.net * 1e8, locale)}</span>
+      <div className="mb-2">
+        <GlassCard>
+          {!latest ? pending(curveDone) : (
+            <>
+              <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                {(["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "30y"] as const).map((k) => (
+                  <div key={k} className="rounded-lg bg-muted/25 p-2 text-center">
+                    <p className="text-[11px] uppercase text-muted-foreground">{k}</p>
+                    <p className="mt-0.5 font-mono text-sm font-bold">
+                      {latest[k] == null ? "—" : `${latest[k]}%`}
+                    </p>
                   </div>
                 ))}
               </div>
-            )}
-          </GlassCard>
-        ))}
+              <div className="mt-3 flex items-center gap-2 rounded-lg bg-muted/20 p-3">
+                <TrendingUp className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm text-muted-foreground">{t("daily.spread")}</span>
+                <span className={cn("font-mono text-lg font-bold",
+                  latest.spread_10y_2y == null ? "text-muted-foreground"
+                    : latest.spread_10y_2y < 0 ? "text-danger" : "text-success")}>
+                  {latest.spread_10y_2y == null ? "—" : `${latest.spread_10y_2y > 0 ? "+" : ""}${latest.spread_10y_2y}`}
+                </span>
+                {latest.spread_10y_2y != null && (
+                  <span className={cn("rounded px-1.5 py-0.5 text-[11px]",
+                    latest.spread_10y_2y < 0 ? "bg-danger/15 text-danger" : "bg-success/15 text-success")}>
+                    {latest.spread_10y_2y < 0 ? t("daily.inverted") : t("daily.normal")}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </GlassCard>
       </div>
 
       <Disclaimer />

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-import astock
+from usdata import quote as usquote
 import chat
 import cli_runtime
 import market
@@ -32,7 +32,7 @@ def test_api_key_auth(monkeypatch):
 def tmp_pf(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(pf, "PF_FILE", str(tmp_path / "portfolio.json"))
-    monkeypatch.setattr(astock, "tencent_quote", lambda codes: {c: {"name": f"股{c}", "price": 10.0} for c in codes})
+    monkeypatch.setattr(usquote, "quotes", lambda codes: {c.upper(): {"name": f"Co {c}", "price": 10.0} for c in codes})
     return tmp_path
 
 

@@ -22,22 +22,23 @@ const MAX_BACKOFF_MS = 30_000;
  * 本地时间和 A 股交易时段完全对不上，会出现「盘中不刷 / 半夜狂刷」。
  * 这里统一换算到 UTC+8，无论用户在哪个时区都得到同一个答案。
  */
-function beijingNow(): Date {
-  const d = new Date();
-  return new Date(d.getTime() + d.getTimezoneOffset() * 60_000 + 8 * 3600_000);
-}
-
 /** 是否处于 A 股交易时段（含 9:15 起的集合竞价）。
  *
  * 只判断「周一至周五 + 时间段」，**不含法定节假日**——那需要一份交易日历，
  * 而节假日里多轮询几次的代价远小于引入日历的复杂度（数据不变，界面也不会跳）。
  */
 export function isTradingHours(): boolean {
-  const bj = beijingNow();
-  const day = bj.getDay();
-  if (day === 0 || day === 6) return false;
-  const mins = bj.getHours() * 60 + bj.getMinutes();
-  return (mins >= 9 * 60 + 15 && mins <= 11 * 60 + 30) || (mins >= 13 * 60 && mins <= 15 * 60);
+  // 美股常规时段 9:30-16:00 ET。用 Intl 取纽约时间，避免自行处理夏令时——
+  // 美东每年切换两次，手写偏移量必然在切换日出错。
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hour12: false,
+    weekday: "short", hour: "2-digit", minute: "2-digit",
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const wd = get("weekday");
+  if (wd === "Sat" || wd === "Sun") return false;
+  const mins = Number(get("hour")) * 60 + Number(get("minute"));
+  return mins >= 9 * 60 + 30 && mins < 16 * 60;
 }
 
 export interface LiveQuotesState {

@@ -3,8 +3,7 @@ import { Link, Outlet, useLocation } from "react-router-dom";
 import {
   Activity, Radar, LayoutGrid, Wallet, Settings, Search, NotebookPen,
   Moon, Sun, ChevronsLeft, ChevronsRight, LineChart, Github, UserRound,
-  Cog, Cpu, Database, Cable, Rocket, FlaskConical, Star, FileText, Swords,
-  Languages,
+  Star, FileText, Swords, Languages,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDarkMode } from "@/hooks/useDarkMode";
@@ -33,16 +32,6 @@ const NAV: { to: string; icon: typeof Activity; label: MessageKey }[] = [
   { to: "/my-reports", icon: FileText, label: "nav.myReports" },
   { to: "/notes", icon: NotebookPen, label: "nav.notes" },
   { to: "/settings", icon: Settings, label: "nav.settings" },
-];
-
-// 常看的板块，作为「板块中心」下的快捷入口（缩进显示）。
-const SECTOR_LINKS: { to: string; icon: typeof Cog; label: MessageKey }[] = [
-  { to: "/sectors/humanoid", icon: Cog, label: "sector.humanoid" },
-  { to: "/sectors/ai-computing", icon: Cpu, label: "sector.aiComputing" },
-  { to: "/sectors/hbm", icon: Database, label: "sector.hbm" },
-  { to: "/sectors/cpo", icon: Cable, label: "sector.cpo" },
-  { to: "/sectors/business-space", icon: Rocket, label: "sector.space" },
-  { to: "/sectors/ai-pharma", icon: FlaskConical, label: "sector.pharma" },
 ];
 
 export function Layout() {
@@ -80,48 +69,21 @@ export function Layout() {
           {NAV.map(({ to, icon: Icon, label }) => {
             const active = pathname === to;
             return (
-              <div key={to}>
-                <Link
-                  to={to}
-                  title={collapsed ? t(label) : undefined}
-                  className={cn(
-                    "flex items-center rounded-lg text-sm transition-colors",
-                    collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5",
-                    active
-                      ? "bg-primary/15 font-medium text-primary shadow-glow"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && t(label)}
-                </Link>
-
-                {/* 板块中心下方：常看板块的快捷入口（缩进） */}
-                {to === "/sectors" && (
-                  <div className={cn("mt-1 space-y-0.5", !collapsed && "ml-4 border-l border-border/40 pl-1.5")}>
-                    {SECTOR_LINKS.map(({ to: st, icon: SIcon, label: slabel }) => {
-                      const sactive = pathname === st;
-                      return (
-                        <Link
-                          key={st}
-                          to={st}
-                          title={collapsed ? t(slabel) : undefined}
-                          className={cn(
-                            "flex items-center rounded-lg transition-colors",
-                            collapsed ? "justify-center p-2" : "gap-2 px-2.5 py-1.5 text-[13px]",
-                            sactive
-                              ? "bg-primary/10 font-medium text-primary"
-                              : "text-muted-foreground/80 hover:bg-muted/40 hover:text-foreground",
-                          )}
-                        >
-                          <SIcon className="h-3.5 w-3.5 shrink-0" />
-                          {!collapsed && t(slabel)}
-                        </Link>
-                      );
-                    })}
-                  </div>
+              <Link
+                key={to}
+                to={to}
+                title={collapsed ? t(label) : undefined}
+                className={cn(
+                  "flex items-center rounded-lg text-sm transition-colors",
+                  collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5",
+                  active
+                    ? "bg-primary/15 font-medium text-primary shadow-glow"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                 )}
-              </div>
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {!collapsed && t(label)}
+              </Link>
             );
           })}
         </nav>

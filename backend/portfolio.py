@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime, timezone, timedelta
 
-import astock
+from usdata import quote as usquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _OLD_PF_FILE = os.path.join(HERE, ".cache", "portfolio.json")  # ≤v0.1.1 旧位置
@@ -99,7 +99,7 @@ def close_position(code: str, date: str, price: float, shares: float, cost: floa
         d = _load()
         d.setdefault("closed", [])
         try:
-            name = astock.tencent_quote([code]).get(code, {}).get("name", code)
+            name = usquote.quotes([code]).get(code.upper(), {}).get("name", code)
         except Exception:
             name = code
         d["closed"].append({
@@ -129,12 +129,12 @@ def get_portfolio() -> dict:
     rows, tmv, tcost = [], 0.0, 0.0
     if hs:
         try:
-            quotes = astock.tencent_quote([h["code"] for h in hs])
+            quotes = usquote.quotes([h["code"] for h in hs])
         except Exception:
             quotes = {}
         for h in hs:
-            q = quotes.get(h["code"], {})
-            price = q.get("price", 0.0)
+            q = quotes.get(str(h["code"]).upper(), {})
+            price = q.get("price") or 0.0
             mv = price * h["shares"]
             cv = h["cost"] * h["shares"]
             pnl = mv - cv

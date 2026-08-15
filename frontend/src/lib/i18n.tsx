@@ -176,6 +176,102 @@ const DICT = {
   "daily.inflowTop": { zh: "流入 Top", en: "Top inflows" },
   "daily.outflowTop": { zh: "流出 Top", en: "Top outflows" },
 
+  // —— 美股首页（长期持有导向）——
+  "daily.session.pre": { zh: "盘前", en: "Pre-market" },
+  "daily.session.open": { zh: "盘中", en: "Market open" },
+  "daily.session.after": { zh: "盘后", en: "After hours" },
+  "daily.session.closed": { zh: "休市", en: "Closed" },
+  "daily.nyTime": { zh: "纽约时间", en: "New York time" },
+  "daily.sectorPerf": { zh: "板块表现", en: "Sector Performance" },
+  "daily.sectorPerfSub": {
+    zh: "11 只 GICS 板块 ETF · 按涨跌幅排序",
+    en: "11 GICS sector ETFs, ranked by change",
+  },
+  "daily.breadthSub": { zh: "板块上涨 / 下跌家数", en: "Sectors advancing / declining" },
+  "daily.earnings": { zh: "财报日历", en: "Earnings Calendar" },
+  "daily.earningsSub": {
+    zh: "今日公布财报的公司 · 自选股高亮",
+    en: "Reporting today — your watchlist is highlighted",
+  },
+  "daily.earningsEmpty": { zh: "今日无公司公布财报", en: "No earnings scheduled today" },
+  "daily.epsForecast": { zh: "EPS 预期", en: "EPS forecast" },
+  "daily.macro": { zh: "利率环境", en: "Rate Environment" },
+  "daily.macroSub": {
+    zh: "美债收益率曲线 · 10Y-2Y 利差为负即倒挂",
+    en: "Treasury curve — a negative 10Y-2Y spread means inversion",
+  },
+  "daily.spread": { zh: "10Y-2Y 利差", en: "10Y-2Y spread" },
+  "daily.inverted": { zh: "倒挂", en: "Inverted" },
+  "daily.normal": { zh: "正常", en: "Normal" },
+  "common.symbol": { zh: "代码", en: "Symbol" },
+  "common.sector": { zh: "板块", en: "Sector" },
+  "common.volume": { zh: "成交量", en: "Volume" },
+
+  "sectors.etfNote": {
+    zh: "以 SPDR 的 11 只 GICS 板块 ETF 代表各板块 · 点击进入个股页查看该 ETF 详情",
+    en: "Sectors represented by the 11 SPDR GICS sector ETFs — click through for ETF details",
+  },
+
+  // —— 财报速览 ——
+  "snap.title": { zh: "财报速览", en: "Earnings Snapshot" },
+  "snap.note": {
+    zh: "客观指标机械分档，不评级、不预测",
+    en: "Mechanical banding of objective metrics — no ratings, no forecasts",
+  },
+  "snap.revenueYoy": { zh: "营收同比", en: "Revenue YoY" },
+  "snap.netIncomeYoy": { zh: "净利同比", en: "Net income YoY" },
+  "snap.yoyNote": { zh: "对比去年同季", en: "vs. same quarter last year" },
+  "snap.cashQuality": { zh: "利润含金量", en: "Cash quality" },
+  "snap.cashQualitySub": { zh: "经营现金流 / 净利", en: "Op. cash flow / net income" },
+  "snap.debtRatio": { zh: "资产负债率", en: "Debt ratio" },
+  "snap.debtRatioSub": { zh: "总负债 / 总资产", en: "Liabilities / assets" },
+  "snap.peTtm": { zh: "PE (TTM)", en: "P/E (TTM)" },
+  "snap.peForward": { zh: "前瞻", en: "Fwd" },
+  "snap.pePercentile": { zh: "估值分位", en: "Valuation percentile" },
+  "snap.bandHigh": { zh: "位于近五年 80 分位以上", en: "Above the 5-yr 80th percentile" },
+  "snap.bandUpper": { zh: "位于 50-80 分位", en: "Between the 50th and 80th" },
+  "snap.bandLower": { zh: "位于 20-50 分位", en: "Between the 20th and 50th" },
+  "snap.bandLow": { zh: "位于 20 分位以下", en: "Below the 20th percentile" },
+  "snap.samples": { zh: "分位样本数", en: "Percentile samples" },
+
+  // —— 个股页 ——
+  "stock.title": { zh: "个股数据", en: "Stock Data" },
+  "stock.subtitle": {
+    zh: "输入美股代码，一屏看全估值、财报、申报与技术位置",
+    en: "Enter a US ticker for valuation, financials, filings and technicals on one screen",
+  },
+  "stock.placeholder": { zh: "美股代码，如 AAPL", en: "US ticker, e.g. AAPL" },
+  "stock.search": { zh: "查询", en: "Search" },
+  "stock.emptyHint": {
+    zh: "输入一个美股代码开始，例如 AAPL、MSFT、NVDA。",
+    en: "Enter a US ticker to begin — for example AAPL, MSFT or NVDA.",
+  },
+  "stock.valuation": { zh: "估值", en: "Valuation" },
+  "stock.analyst": { zh: "分析师预期", en: "Analyst Estimates" },
+  "stock.targetMean": { zh: "目标价均值", en: "Mean target" },
+  "stock.targetRange": { zh: "目标价区间", en: "Target range" },
+  "stock.rating": { zh: "评级", en: "Rating" },
+  "stock.coverage": { zh: "覆盖机构", en: "Analysts" },
+  "stock.ratingNote": {
+    zh: "以上为第三方分析师观点，非本产品意见",
+    en: "Third-party analyst views — not this product's opinion",
+  },
+  "stock.financials": { zh: "财务趋势", en: "Financial Trend" },
+  "stock.financialsSub": {
+    zh: "SEC XBRL · 流量项为单季口径",
+    en: "SEC XBRL — flow items are single-quarter",
+  },
+  "stock.filings": { zh: "SEC 申报", en: "SEC Filings" },
+  "stock.technicals": { zh: "技术位置", en: "Technical Position" },
+  "stock.profile": { zh: "公司概况", en: "Company Profile" },
+  "stock.employees": { zh: "员工数", en: "Employees" },
+  "stock.metricRevenue": { zh: "营收", en: "Revenue" },
+  "stock.metricNetIncome": { zh: "净利", en: "Net income" },
+  "stock.metricEps": { zh: "稀释 EPS", en: "Diluted EPS" },
+  "stock.metricAssets": { zh: "总资产", en: "Assets" },
+  "stock.metricLiabilities": { zh: "总负债", en: "Liabilities" },
+  "stock.metricOcf": { zh: "经营现金流", en: "Operating cash flow" },
+
   // —— A 股专用（本 fork 移除 A 股时连同这些字典行一起删）——
   "sh.shortTermMood": { zh: "短线情绪", en: "Short-term Sentiment" },
   "sh.shortTermMoodSub": {

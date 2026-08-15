@@ -17,7 +17,7 @@ interface StageBox {
 }
 
 // 多方用品牌橙、空方用蓝灰、主持用中性——刻意不用红绿，
-// 免得和 A 股「红涨绿跌」撞车被读成涨跌信号。
+// 免得和「绿涨红跌」撞车被读成涨跌信号。
 const STAGE_TONE: Record<DebateStage, string> = {
   bull: "border-primary/50 bg-primary/[0.06]",
   bull_rebut: "border-primary/30 bg-primary/[0.03]",
@@ -46,7 +46,7 @@ export function Debate() {
 
   async function start() {
     const c = code.trim();
-    if (!/^\d{6}$/.test(c)) { setError("请输入 6 位 A 股代码"); return; }
+    if (!/^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(c)) { setError("请输入美股代码，如 AAPL"); return; }
     reset();
     setRunning(true);
     const ctrl = new AbortController();
@@ -105,7 +105,7 @@ export function Debate() {
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
               onKeyDown={(e) => { if (e.key === "Enter" && !running) start(); }}
-              placeholder="6 位代码，如 600519"
+              placeholder="美股代码，如 AAPL"
               disabled={running}
               className="w-44 rounded-lg border border-border/60 bg-background/60 px-3 py-2 font-mono text-sm outline-none focus:border-primary/60"
             />

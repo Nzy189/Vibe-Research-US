@@ -8,10 +8,10 @@ import { loadWatch, saveWatch, addCodes } from "@/lib/watchlist";
 import { useLiveQuotes, isTradingHours } from "@/hooks/useLiveQuotes";
 import { cn } from "@/lib/utils";
 
-// A 股红涨绿跌（与整个看板一致）。
-const color = (v: number | undefined) =>
-  v == null ? "text-muted-foreground" : v > 0 ? "text-danger" : v < 0 ? "text-success" : "text-muted-foreground";
-const pct = (v: number | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v}%`);
+// 美股惯例：绿涨红跌（与整个看板一致；原 A 股版是红涨，本 fork 已统一反转）。
+const color = (v: number | null | undefined) =>
+  v == null ? "text-muted-foreground" : v > 0 ? "text-success" : v < 0 ? "text-danger" : "text-muted-foreground";
+const pct = (v: number | null | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v}%`);
 
 const LIVE_KEY = "vr-watchlist-live";
 
@@ -52,7 +52,7 @@ export function Watchlist() {
   const add = () => {
     const { next, added } = addCodes(codes, input);
     if (added === 0) {
-      setHint(input.trim() ? "没识别到新的 6 位代码（可能已在自选里）" : null);
+      setHint(input.trim() ? "没识别到新的美股代码（可能已在自选里）" : null);
       setInput("");
       return;
     }
@@ -71,7 +71,7 @@ export function Watchlist() {
             .map((c) => {
               const q = quotes[c];
               return q
-                ? `${q.name}(${c}) 现价${q.price} ${pct(q.change_pct)} PE(TTM)${q.pe_ttm ?? "—"} 换手${q.turnover_pct ?? "—"}%`
+                ? `${q.name}(${c}) $${q.price} ${pct(q.change_pct)} 市值${q.mcap ?? "—"} 成交量${q.volume ?? "—"}`
                 : `${c}（行情未取到）`;
             })
             .join("\n")
@@ -122,7 +122,7 @@ export function Watchlist() {
 
       <GlassCard className="mb-4">
         <label className="mb-1.5 block text-xs text-muted-foreground">
-          批量添加 —— 粘贴一串代码即可（逗号 / 空格 / 换行都行，自动识别 6 位 A 股代码）
+          批量添加 —— 粘贴一串代码即可（逗号 / 空格 / 换行都行，自动识别美股 ticker）
         </label>
         <div className="flex gap-2">
           <textarea
@@ -187,7 +187,7 @@ export function Watchlist() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["名称", "代码", "现价", "涨跌%", "PE(TTM)", "PB", "换手%", ""].map((h) => (
+                  {["名称", "代码", "现价", "涨跌%", "开盘", "最高", "最低", ""].map((h) => (
                     <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">
                       {h}
                     </th>
@@ -203,9 +203,9 @@ export function Watchlist() {
                       <td className="px-2 py-2.5 font-mono text-xs text-muted-foreground">{c}</td>
                       <td className={cn("px-2 py-2.5 font-mono", color(q?.change_pct))}>{q ? q.price : "—"}</td>
                       <td className={cn("px-2 py-2.5 font-mono", color(q?.change_pct))}>{q ? pct(q.change_pct) : "—"}</td>
-                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.pe_ttm ?? "—"}</td>
-                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.pb ?? "—"}</td>
-                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.turnover_pct ?? "—"}</td>
+                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.open ?? "—"}</td>
+                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.high ?? "—"}</td>
+                      <td className="px-2 py-2.5 font-mono text-muted-foreground">{q?.low ?? "—"}</td>
                       <td className="px-2 py-2.5">
                         <button
                           onClick={() => remove(c)}

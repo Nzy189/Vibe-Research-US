@@ -3,10 +3,15 @@
 
 const KEY = "vr-watchlist";
 
+// 美股 ticker：1-5 位字母打头，可带 .B / -B 这类类别后缀（BRK.B、BF-B）。
+// 与后端 _validate_symbol 的白名单保持一致——两边规则不一致会出现「前端存进去、
+// 后端一律 400」这种查不出原因的故障。
+const TICKER_RE = /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/;
+
 export function loadWatch(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || "[]");
-    return Array.isArray(v) ? v.filter((c) => /^\d{6}$/.test(c)) : [];
+    return Array.isArray(v) ? v.filter((c) => TICKER_RE.test(String(c).toUpperCase())) : [];
   } catch {
     return [];
   }
@@ -22,10 +27,11 @@ export function saveWatch(codes: string[]) {
   }
 }
 
-// 从任意文本里抽取 6 位 A 股代码（逗号 / 空格 / 换行 / 顿号分隔都行，方便一次粘贴一串）。
+// 从任意文本里抽取美股 ticker（逗号 / 空格 / 换行分隔都行，方便一次粘贴一串）。
+// 一律转大写：用户习惯小写输入，不归一化会出现 aapl 与 AAPL 两条重复自选。
 export function parseCodes(raw: string): string[] {
-  const tokens = raw.split(/[^\d]+/).filter(Boolean);
-  return Array.from(new Set(tokens.filter((t) => /^\d{6}$/.test(t))));
+  const tokens = raw.toUpperCase().split(/[^A-Z.\-]+/).filter(Boolean);
+  return Array.from(new Set(tokens.filter((t) => TICKER_RE.test(t))));
 }
 
 // 把用户输入的一串代码并入已有自选，返回去重后的新列表 + 实际新增数量。
