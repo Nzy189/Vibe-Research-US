@@ -23,31 +23,33 @@ import chat
 import cli_runtime
 import tools
 
-# 底稿抓取清单：覆盖「估值 / 财报 / 资金 / 事件 / 行业」五个面，与 chat.ANALYSIS_FRAMEWORK 对齐。
-# 每项 (工具名, 额外参数, 小标题, 可并行)。任何一项挂了都不阻断，缺项会如实标注。
+# 底稿抓取清单：覆盖「估值 / 盈利质量 / 资产负债 / 事件申报 / 宏观相对位置」五个面，
+# 与 chat.ANALYSIS_FRAMEWORK 对齐。每项 (工具名, 额外参数, 小标题, 可并行, empty_ok)。
+# 任何一项挂了都不阻断，缺项会如实标注。
 #
-# ⚠️ 「可并行」不是随便标的：astock.em_get 的防封节流靠的是「上次请求时间戳 + sleep」而不是锁，
-#    并发调用会让多个线程同时判定「不用等」从而击穿限流、有被东财封 IP 的风险。
-#    所以凡是走 em_get 的（估值/资金流/两融/股东户数/解禁/板块）一律标 False 串行跑；
-#    走腾讯、百度、同花顺、以及东财那几个不经 em_get 的直连接口才并行。
+# 「可并行」：A 股时代这里几乎全是 False——astock.em_get 的防封节流靠「上次请求时间戳
+# + sleep」而不是锁，并发会让多个线程同时判定「不用等」从而击穿限流。改用 usdata 后
+# 这个约束消失了：usdata.http.RateLimiter 用 threading.Lock 保护，并发安全，
+# 所以全部放开并行，底稿耗时从一分多钟降到十几秒。
+#
 # 第 5 位 empty_ok = 「空结果是合法事实」还是「空结果等于没取到」。
 #   False：这项数据每只股票都该有，空了就是数据源出问题 → 计入缺口。
-#   True ：空可能是真实情况（真没解禁、非两融标的、小票没研报）→ 不算缺口，
+#   True ：空可能是真实情况（小票没分析师覆盖、近期确实没发 8-K）→ 不算缺口，
 #          但底稿里会写明「无记录」，跟「没取到」区分开。
 _DOSSIER_SPEC: list[tuple[str, dict, str, bool, bool]] = [
     ("query_quote", {}, "实时行情", True, False),
-    ("query_valuation", {}, "估值与一致预期", False, False),
-    ("query_valuation_percentile", {}, "估值历史分位", True, False),
-    ("query_financials", {}, "最新财报关键指标", True, False),
-    ("query_kline", {"count": 60}, "近 60 日价格走势", True, False),
-    ("query_fund_flow", {"days": 5}, "资金流向", False, False),
-    ("query_margin", {}, "融资融券", False, True),
-    ("query_holders", {}, "股东户数", False, True),
-    ("query_announcements", {}, "近期公告", True, True),
-    ("query_lockup", {}, "限售解禁", False, True),
-    ("query_concepts", {}, "板块与概念归属", False, False),
-    ("query_reports", {}, "近期研报", True, True),
+    ("query_valuation", {}, "估值倍数", True, False),
+    ("query_valuation_percentile", {}, "估值五年历史分位", True, False),
+    ("query_analyst", {}, "分析师一致预期", True, True),
+    ("query_profile", {}, "公司概况与所属板块", True, True),
+    ("query_financials", {"periods": 8}, "SEC XBRL 财务趋势（单季口径）", True, False),
+    ("query_kline", {"range": "1y"}, "近一年价格走势与区间统计", True, False),
+    ("query_technicals", {}, "技术指标当前位置", True, True),
+    ("query_filings", {"forms": ["10-K", "10-Q", "8-K"], "limit": 15}, "近期 SEC 申报", True, True),
     ("query_news", {}, "近期新闻", True, True),
+    ("query_market", {"scope": "sectors"}, "GICS 板块相对强弱", True, True),
+    ("query_yield_curve", {"days": 5}, "利率环境（美债曲线与 10Y-2Y 利差）", True, True),
+    ("query_earnings_calendar", {}, "今日财报日历", True, True),
 ]
 
 _SECTION_CAP = 1800  # 单个小节注入上限，防止某项数据把整份底稿撑爆
@@ -92,11 +94,23 @@ def _payload_empty(value) -> bool:
     return False  # 非空标量
 
 
+# 不接受个股参数的工具（市场/宏观层）。给它们塞 symbol 会被当成未知参数或直接报错。
+_NO_SYMBOL_TOOLS = {"query_market", "query_yield_curve", "query_earnings_calendar", "query_cot"}
+
+
+def _tool_args(name: str, code: str, extra: dict) -> dict:
+    """按工具签名拼参数：批量行情用 symbols[]，市场/宏观层不传个股，其余用 symbol。"""
+    if name in _NO_SYMBOL_TOOLS:
+        return dict(extra)
+    if name == "query_quote":
+        return {"symbols": [code], **extra}
+    return {"symbol": code, **extra}
+
+
 def _fetch_section(spec: tuple[str, dict, str, bool, bool], code: str) -> dict:
     """跑一项底稿数据，返回 {title, tool, data, ok}。"""
     name, extra, title, _par, empty_ok = spec
-    args = {"codes": [code]} if name == "query_quote" else {"code": code, **extra}
-    result = tools.exec_tool(name, args)
+    result = tools.exec_tool(name, _tool_args(name, code, extra))
 
     if isinstance(result, dict) and result.get("error"):
         return {"title": title, "tool": name, "data": result, "ok": False}
@@ -179,7 +193,7 @@ _COMMON_RULES = """
 - 只能使用底稿里的数据立论。底稿没有的数字一律不许编，需要但缺失的，明确写「该数据缺失」。
 - 每条论点都要标出所依据的具体数据（写清数值），没有数据支撑的直觉判断要标注「无数据支撑」。
 - 不预测股价涨跌与具体价位、不给买卖时机、不给目标价、不给仓位建议、不承诺收益。
-- 用简洁中文，条目化输出。
+- 条目化输出，语言与底稿中公司信息所用语言保持一致（默认中文；若用户界面为英文则用英文）。
 """
 
 _ROLE_PROMPTS = {
@@ -216,7 +230,7 @@ _ROLE_PROMPTS = {
 硬性要求：
 - **绝对不要**给出结论倾向、买卖建议、目标价、评级或「更认同哪一方」的表述。
 - 你的产出应当让读者自己有能力去继续验证，而不是替读者做决定。
-- 用简洁中文。
+- 语言与多空双方的发言保持一致。
 """,
 }
 
