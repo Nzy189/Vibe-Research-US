@@ -1,5 +1,18 @@
 <p align="center"><a href="README.md">简体中文</a> | <b>English</b></p>
 
+> ### ⚠️ This is a modified fork, not the original
+>
+> Upstream: **[simonlin1212/Vibe-Research](https://github.com/simonlin1212/Vibe-Research)** (MIT License) —
+> if you want the original A-share / US / HK research dashboard, use that repo instead of this one.
+>
+> What this fork changes: **all A-share functionality removed, rebuilt as a US-equities-only
+> research tool**, adding a `backend/usdata/` data layer (Yahoo / SEC EDGAR / Treasury / CFTC)
+> and a bilingual (Chinese/English) UI.
+> Full attribution, change list, and licensing obligations are in **[NOTICE.md](NOTICE.md)**.
+>
+> Most of the documentation below is still the upstream text and will not match actual
+> behaviour until the rework is finished.
+
 <h1 align="center">Vibe-Research · Your Personal AI Research Dashboard (A-share / US / HK)</h1>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)

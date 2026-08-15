@@ -1,5 +1,16 @@
 <p align="center"><b>简体中文</b> | <a href="README_en.md">English</a></p>
 
+> ### ⚠️ 这是一个改造版 fork，不是原作
+>
+> 原作：**[simonlin1212/Vibe-Research](https://github.com/simonlin1212/Vibe-Research)**（MIT License）——
+> 如果你要的是原版 A股/美股/港股 投研系统，请去原仓库，别用这个。
+>
+> 本 fork 的改动：**移除全部 A 股功能，改造成纯美股投研工具**，新增 `backend/usdata/`
+> 美股数据层（Yahoo / SEC EDGAR / Treasury / CFTC）与界面中英双语。
+> 完整的出处、改动清单与许可证义务见 **[NOTICE.md](NOTICE.md)**。
+>
+> 下方文档大部分仍是原作内容，改造完成前会与实际功能不符。
+
 <h1 align="center">Vibe-Research · 个人 AI 投研系统（A股/美股/港股）</h1>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
