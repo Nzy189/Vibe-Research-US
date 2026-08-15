@@ -122,53 +122,6 @@ def test_myreports_legacy_migration(tmp_path, monkeypatch):
 _QUOTE = {"600519": {"name": "贵州茅台", "price": 100.0, "mcap_yi": 1000, "pe_ttm": 20.0, "pb": 5.0}}
 
 
-def test_full_valuation_dirty_forecast(monkeypatch):
-    monkeypatch.setattr(astock, "tencent_quote", lambda codes: _QUOTE)
-    monkeypatch.setattr(astock, "profit_forecast", lambda code: [
-        {"年度": "2026", "预测机构数": "-"},  # 缺「均值」+ 脏机构数
-        {"年度": "2027", "均值": "-"},        # '-' 占位
-    ])
-    out = astock.full_valuation("600519")
-    assert out["eps_26e"] is None
-    assert out["eps_27e"] is None
-    assert out["pe_26e"] is None
-
-
-def test_full_valuation_string_numbers(monkeypatch):
-    monkeypatch.setattr(astock, "tencent_quote", lambda codes: _QUOTE)
-    monkeypatch.setattr(astock, "profit_forecast", lambda code: [
-        {"年度": "2026年", "均值": "2.0", "预测机构数": "12"},
-        {"年度": "2027年", "均值": 2.4},
-    ])
-    out = astock.full_valuation("600519")
-    assert out["eps_26e"] == 2.0
-    assert out["analyst_count"] == 12
-    assert out["pe_26e"] == 50.0
-
-
-# ── 短线情绪：涨停池脏数值（'-' 占位）不再让排序崩溃 ────────────────
-
-def test_emotion_dirty_amount(monkeypatch):
-    pools = {
-        "getTopicZTPool": [
-            {"c": "600001", "n": "甲", "lbc": 3, "p": 10000, "zdp": 10.0, "amount": "-", "ltsz": None, "hybk": "X"},
-            {"c": "600002", "n": "乙", "lbc": 2, "p": "-", "zdp": None, "amount": 5e8, "ltsz": 1e9, "hybk": "Y"},
-        ],
-        "getTopicZBPool": [],
-        "getTopicDTPool": [],
-        "getYesterdayZTPool": [{}],
-    }
-    monkeypatch.setattr(astock, "em_zt_topic_pool", lambda ep, d, sort="": pools.get(ep, []))
-    out = market._emotion()
-    stocks = out["lianban_stocks"]
-    assert [s["code"] for s in stocks] == ["600001", "600002"]  # 排序没崩、按连板数降序
-    assert stocks[0]["amount"] is None    # '-' 归一为 None
-    assert stocks[1]["price"] == 0.0      # p='-' 归一后按 0 展示
-    assert stocks[1]["amount"] == 5e8
-
-
-# ── 缓存：数据源故障的空结果不缓存 5 分钟 ───────────────────────────
-
 def test_cached_skips_empty():
     market._CACHE.pop("k_test", None)
     calls = []
@@ -185,17 +138,6 @@ def test_cached_skips_empty():
 
 
 # ── akshare 未安装：market 降级返回空，不挡服务 ─────────────────────
-
-def test_market_degrades_without_akshare(monkeypatch):
-    def boom():
-        raise astock.DependencyMissing("akshare 未安装")
-
-    monkeypatch.setattr(astock, "_akshare", boom)
-    assert market._sentiment() == {}
-    assert market._sectors() == []
-
-
-# ── 流式工具调用：非标网关不带 index 时按 id 归位、不串参数 ──────────
 
 def test_stream_tool_calls_without_index(monkeypatch):
     deltas_rounds = [

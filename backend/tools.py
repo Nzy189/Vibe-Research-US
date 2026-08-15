@@ -1,26 +1,26 @@
 """AI 工具层 —— 把后端已有的全部客观数据能力暴露成 function-calling 工具。
 
 设计原则：
-- **只给客观数据**：每个工具返回的都是公开可查的事实（行情/财报/资金/公告/板块），
+- **只给客观数据**：每个工具返回的都是公开可查的事实（行情/财报/申报/宏观），
   不含任何评分、排名倾向、买卖建议或预测。结论一律由用户自己配置的模型给出。
-- **裁剪后再喂**：原始接口动辄上百条（资金流 120 天、互动易 30 条），直接塞进上下文
+- **裁剪后再喂**：原始接口动辄上百条（K线 250 根、frames 上千家），直接塞进上下文
   会把 token 烧光且淹没重点。每个工具在这里做「取最近 N 条 + 关键字段 + 汇总统计」，
   让模型拿到的是能直接推理的密度，而不是原始转储。
 - **失败不抛**：任何异常都转成 {"error": ...} 回喂给模型，让它换个工具继续，不中断对话循环。
 
-chat.py / mcp_server.py / debate.py 共用本模块，新增工具只需改这里一处。
+chat.py / mcp_server.py / debate.py 共用本模块 —— 前两者通过 `chat.TOOLS` /
+`chat._exec_tool` 别名取用，所以新增或替换工具只需改这里一处，三条链路自动继承。
 """
 
 from __future__ import annotations
 
-import astock
-import gstock
 import market
-import newsradar
+from usdata import fundamentals, indicators, kline as klmod, macro, news as newsmod
+from usdata import percentile, quote as qmod, sec
 
-# ——— schema 简写：让 20+ 个工具定义保持一屏可读 ———
+# ——— schema 简写：让 17 个工具定义保持一屏可读 ———
 
-_CODE = {"code": {"type": "string", "description": "6 位 A 股代码，如 600519"}}
+_SYMBOL = {"symbol": {"type": "string", "description": "美股 ticker，如 AAPL / MSFT / NVDA"}}
 
 
 def _t(name: str, desc: str, props: dict | None = None, required: list[str] | None = None) -> dict:
@@ -44,72 +44,91 @@ def _pick(rows: list[dict], keys: tuple[str, ...] | None, limit: int) -> list[di
 
 TOOLS: list[dict] = [
     # —— 行情与估值 ——
-    _t("query_quote", "查 A 股实时行情：现价/涨跌/PE/PB/市值/换手/涨跌停。可批量。",
-       {"codes": {"type": "array", "items": {"type": "string"}, "description": "6 位代码列表，如 ['600519','000858']"}},
-       ["codes"]),
-    _t("query_valuation", "查单只个股的完整估值：行情 + 机构一致预期 EPS + 前向 PE / PEG / PE 消化年数。",
-       _CODE, ["code"]),
+    _t("query_quote", "查美股实时行情：现价/开高低/涨跌幅/成交量/市值。可批量。",
+       {"symbols": {"type": "array", "items": {"type": "string"},
+                    "description": "ticker 列表，如 ['AAPL','MSFT']"}},
+       ["symbols"]),
+    _t("query_valuation",
+       "查个股估值：PE(TTM) / 前瞻PE / PB / PS / PEG / EV-EBITDA / 股息率 / 市值。",
+       _SYMBOL, ["symbol"]),
     _t("query_valuation_percentile",
-       "查个股 PE-TTM / PB 的历史估值分位：当前值 + 近五年 20/50/80 分位带 + 当前所处百分位。判断估值贵贱先用这个。",
-       _CODE, ["code"]),
+       "查个股 PE-TTM 的历史估值分位：当前值 + 近五年 20/50/80 分位带 + 当前所处百分位。"
+       "判断估值贵贱先用这个。",
+       _SYMBOL, ["symbol"]),
+    _t("query_analyst", "查分析师一致预期：目标价（均值/最高/最低）、评级、覆盖机构数。",
+       _SYMBOL, ["symbol"]),
+    _t("query_profile", "查公司概况：所属板块与行业、员工数、国家、官网、业务简介。",
+       _SYMBOL, ["symbol"]),
+
+    # —— 价格与技术面 ——
     _t("query_kline",
-       "查个股 K 线并附区间统计（起止价、区间涨跌幅、最高/最低、振幅）。判断价格位置与趋势用。",
-       {**_CODE,
-        "period": {"type": "string", "enum": ["day", "week", "month"], "description": "周期，默认 day"},
-        "count": {"type": "integer", "description": "取最近多少根，默认 60，最大 250"}},
-       ["code"]),
+       "查个股 K 线并附区间统计（起止价、区间涨跌幅、最高/最低、振幅、距高点回撤）。"
+       "判断价格位置与趋势用。",
+       {**_SYMBOL,
+        "period": {"type": "string", "enum": ["1d", "1wk", "1mo"], "description": "周期，默认 1d"},
+        "range": {"type": "string", "enum": ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "max"],
+                  "description": "回溯区间，默认 1y"}},
+       ["symbol"]),
+    _t("query_technicals",
+       "查技术指标当前值：MA5/20/60、MACD(DIF/DEA/柱)、RSI14、KDJ、布林带上中下轨。",
+       _SYMBOL, ["symbol"]),
 
-    # —— 基本面 ——
+    # —— 基本面（SEC XBRL）——
     _t("query_financials",
-       "查个股最新报告期财务关键指标：营收/净利及同比、ROE、毛利率、净利率、每股经营现金流、EPS。",
-       _CODE, ["code"]),
-    _t("query_company_info", "查公司基本概况：所属行业、总股本/流通股、上市日期等。", _CODE, ["code"]),
-    _t("query_reports", "查个股近期研报列表（标题/机构/评级/日期）。", _CODE, ["code"]),
-    _t("query_news", "查个股近期新闻（标题/时间/来源）。", _CODE, ["code"]),
+       "查 SEC XBRL 结构化财报趋势：营收 / 净利 / 稀释EPS / 总资产 / 总负债 / 经营现金流，多期。"
+       "流量项已统一为单季口径，可直接同比。",
+       {**_SYMBOL, "periods": {"type": "integer", "description": "返回多少期，默认 8"}},
+       ["symbol"]),
+    _t("query_xbrl",
+       "查任意 us-gaap XBRL 标签的历史序列（503 项 GAAP 指标里挑一个深挖）。"
+       "常用标签：Revenues、NetIncomeLoss、Assets、StockholdersEquity、ResearchAndDevelopmentExpense。",
+       {**_SYMBOL,
+        "tag": {"type": "string", "description": "us-gaap 标签名，如 ResearchAndDevelopmentExpense"},
+        "unit": {"type": "string", "description": "单位，默认 USD；每股类用 USD/shares"}},
+       ["symbol", "tag"]),
 
-    # —— 资金面与筹码 ——
-    _t("query_fund_flow",
-       "查个股资金流向：最近若干日主力/超大单/大单/中单/小单净流入，并附近 5 日、20 日累计主力净额。",
-       {**_CODE, "days": {"type": "integer", "description": "明细返回最近多少日，默认 10，最大 60"}},
-       ["code"]),
-    _t("query_margin", "查个股融资融券：融资余额、融资买入/偿还、融券余额趋势（最近若干期）。", _CODE, ["code"]),
-    _t("query_holders", "查个股股东户数变化（户数增减 = 筹码集中或分散的直接证据）。", _CODE, ["code"]),
-    _t("query_block_trade", "查个股大宗交易记录：成交价、折溢价率、成交量、买卖营业部。", _CODE, ["code"]),
-    _t("query_dragon_tiger", "查个股龙虎榜：近 30 日上榜记录、最近一次买卖席位 TOP5、机构专用席位净买额。", _CODE, ["code"]),
-    _t("query_dividend", "查个股历史分红方案：每股派息、股息率、除权除息日、分红进度。", _CODE, ["code"]),
+    # —— 事件与申报 ——
+    _t("query_filings",
+       "查个股 SEC 申报流（10-K 年报 / 10-Q 季报 / 8-K 重大事项等），返回表单类型、申报日与原文链接。"
+       "查风险与重大事项先用这个。",
+       {**_SYMBOL,
+        "forms": {"type": "array", "items": {"type": "string"},
+                  "description": "筛选表单类型，如 ['10-K','8-K']；留空返回全部"},
+        "limit": {"type": "integer", "description": "返回条数，默认 20"}},
+       ["symbol"]),
+    _t("query_fulltext",
+       "SEC 申报正文全文检索（覆盖 2001 至今）。用于查某个说法在哪些公司的申报里出现过。",
+       {"q": {"type": "string", "description": "检索词；加引号可做精确短语匹配"},
+        "forms": {"type": "array", "items": {"type": "string"}, "description": "限定表单类型"},
+        "limit": {"type": "integer", "description": "返回条数，默认 20"}},
+       ["q"]),
+    _t("query_news", "查个股近期新闻（标题 / 来源 / 时间 / 链接）。", _SYMBOL, ["symbol"]),
 
-    # —— 事件与风险 ——
-    _t("query_announcements", "查个股近期公告（标题/日期/类型）。查风险与重大事项先用这个。", _CODE, ["code"]),
-    _t("query_lockup", "查个股限售解禁：历史解禁记录 + 未来 90 天待解禁事件（日期/类型/股数/占比）。", _CODE, ["code"]),
-    _t("query_investor_qa", "查个股投资者互动易问答（公司对投资者提问的官方回复，常含经营细节）。", _CODE, ["code"]),
+    # —— 横截面与筛选 ——
+    _t("query_screener",
+       "全市场横截面筛选：用一个 XBRL 标签一次拿回所有申报公司的该指标，做同业对比或选股。"
+       "period 形如 CY2024（年度）或 CY2024Q1I（时点）。返回按数值降序前 50 家。",
+       {"tag": {"type": "string", "description": "us-gaap 标签，如 Revenues"},
+        "period": {"type": "string", "description": "期间，如 CY2024 或 CY2024Q1I"},
+        "unit": {"type": "string", "description": "单位，默认 USD"}},
+       ["tag", "period"]),
 
-    # —— 行业与板块 ——
-    _t("query_concepts", "查个股所属板块与概念归属，以及当下被市场归到哪些热门概念在炒。", _CODE, ["code"]),
-    _t("query_industry_comparison", "查全市场行业板块横向对比：各行业涨跌幅、成交额、领涨股。看板块强弱用。",
-       {"top_n": {"type": "integer", "description": "返回前 N 个行业，默认 20"}}),
-    _t("query_industry_reports", "按关键词查行业研报（非个股），了解卖方对某赛道的最新覆盖。",
-       {"keywords": {"type": "array", "items": {"type": "string"}, "description": "行业关键词，如 ['光模块','算力']"},
-        "days": {"type": "integer", "description": "回溯天数，默认 90"}}),
-
-    # —— 市场层 ——
+    # —— 市场与宏观 ——
     _t("query_market",
-       "查大盘与市场情绪。scope: indices=A股指数 / global=全球指数 / emotion=短线情绪(连板梯队/封板率) / turnover=全市场成交额 TOP20 / overview=大盘总览(指数+情绪+板块资金流)。",
-       {"scope": {"type": "string", "enum": ["indices", "global", "emotion", "turnover", "overview"],
+       "查大盘。scope: indices=美股主要指数(标普/纳指/道指/罗素/VIX) / "
+       "sectors=11 个 GICS 板块 ETF 表现 / overview=总览(指数+板块)。",
+       {"scope": {"type": "string", "enum": ["indices", "sectors", "overview"],
                   "description": "要查的范围，默认 overview"}}),
-    _t("query_news_radar",
-       "查资讯雷达：12 条赛道的行业资讯聚合（非个股新闻，看产业面动态用）。可传 track 只看某条赛道（如「半导体」「AI」）。",
-       {"track": {"type": "string", "description": "赛道名关键词，留空看全部"},
-        "per_track": {"type": "integer", "description": "每条赛道取最新几条，默认 5"}}),
-
-    # —— 海外 ——
-    _t("query_global_stock",
-       "查美股 / 港股 / 韩股个股：行情 + 关键财务指标（韩股仅行情）。美股用字母代码(AAPL)，港股用数字(00700)，韩股 6 位数字加 .KS(005930.KS)。",
-       {"symbol": {"type": "string", "description": "美股字母代码 / 港股代码 / 韩股 XXXXXX.KS"}},
-       ["symbol"]),
-    _t("query_hk_cashflow",
-       "查港股现金流量表：经营/投资/筹资活动现金流净额、现金及等价物净增加、期初/期末现金，多期、附同比。仅港股，代码用数字如 00700。",
-       {"symbol": {"type": "string", "description": "港股代码，如 00700"}},
-       ["symbol"]),
+    _t("query_yield_curve",
+       "查美债收益率曲线（1M~30Y，每日）。附 10Y-2Y 利差（倒挂与否）。看利率环境用。",
+       {"days": {"type": "integer", "description": "返回最近多少个交易日，默认 5"}}),
+    _t("query_cot",
+       "查 CFTC 持仓报告（COT）：各合约的商业/非商业多空持仓。看机构在期货市场的仓位用。",
+       {"market": {"type": "string", "description": "合约名关键词，如 S&P 500、GOLD；留空返回最新若干条"},
+        "limit": {"type": "integer", "description": "返回条数，默认 10"}}),
+    _t("query_earnings_calendar",
+       "查财报日历：某日公布财报的公司清单（含 EPS 预期）。",
+       {"date": {"type": "string", "description": "日期 YYYY-MM-DD，留空取今天"}}),
 ]
 
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
@@ -117,266 +136,128 @@ TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
 
 # ——— 各工具的执行实现（裁剪逻辑集中在这里） ———
 
-_TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-
-
-def _kline_tencent(code: str, period: str, n: int) -> list[dict]:
-    """腾讯前复权 K 线（备用源）。
-
-    mootdx 走 TCP 7709，在部分网络下连不通（实测本机返回空）；东财 push2his 的 kline 路径
-    也可能被拦。腾讯 HTTP 接口实测不封 IP（项目数据源分层里的首选行情源），拿它兜底。
-    返回字段顺序：日期, 开, 收, 高, 低, 成交量。
-    """
-    import requests
-
-    prefix = astock.get_prefix(code)
-    sym = f"{prefix}{code}"
-    r = requests.get(_TENCENT_KLINE, params={"param": f"{sym},{period},,,{n},qfq"},
-                     headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-    d = (r.json().get("data") or {}).get(sym) or {}
-    raw = d.get("qfq" + period) or d.get(period) or []
-    out = []
-    for it in raw:
-        if not isinstance(it, list) or len(it) < 6:
-            continue
-        def _f(x):
-            try:
-                return float(x)
-            except (TypeError, ValueError):
-                return None
-        out.append({"date": it[0], "open": _f(it[1]), "close": _f(it[2]),
-                    "high": _f(it[3]), "low": _f(it[4]), "volume": _f(it[5])})
-    return out
-
-
 def _kline(args: dict):
-    period = str(args.get("period") or "day")
-    if period not in ("day", "week", "month"):
-        period = "day"
-    cat = {"day": 4, "week": 5, "month": 6}[period]
-    n = max(5, min(int(args.get("count") or 60), 250))
-    code = str(args["code"])
-    # 腾讯优先：HTTP、实测不封 IP、亚秒级返回；mootdx 走 TCP 7709，连不通时要等十几秒超时
-    # （实测本机就是这种情况），放在后面当备份而不是主路径。
-    try:
-        rows = _kline_tencent(code, period, n)
-    except Exception:  # noqa: BLE001 — 网络问题转备用源
-        rows = []
+    symbol = str(args["symbol"])
+    period = str(args.get("period") or "1d")
+    rng = str(args.get("range") or "1y")
+    rows = klmod.kline(symbol, period, rng)
     if not rows:
-        try:
-            rows = astock.kline(code, category=cat, offset=n)
-        except Exception:  # noqa: BLE001
-            rows = []
-    if not rows:
-        return {"error": "K 线数据源当前不可达（mootdx 与备用源均无返回）"}
-    closes = [r.get("close") for r in rows if isinstance(r.get("close"), (int, float))]
-    highs = [r.get("high") for r in rows if isinstance(r.get("high"), (int, float))]
-    lows = [r.get("low") for r in rows if isinstance(r.get("low"), (int, float))]
-    stat = {}
-    if closes:
-        first, last = closes[0], closes[-1]
-        stat = {
-            "bars": len(rows), "first_close": first, "last_close": last,
-            "change_pct": round((last - first) / first * 100, 2) if first else None,
-            "highest": max(highs) if highs else None, "lowest": min(lows) if lows else None,
-        }
-        if stat["highest"] and stat["lowest"] and stat["lowest"]:
-            stat["amplitude_pct"] = round((stat["highest"] - stat["lowest"]) / stat["lowest"] * 100, 2)
-            stat["drawdown_from_high_pct"] = round((last - stat["highest"]) / stat["highest"] * 100, 2)
+        return {"error": f"未取到 {symbol} 的 K 线数据"}
+    closes = [r["close"] for r in rows]
+    highs = [r["high"] for r in rows if r["high"] is not None]
+    lows = [r["low"] for r in rows if r["low"] is not None]
+    first, last = closes[0], closes[-1]
+    stat = {
+        "bars": len(rows), "first_close": first, "last_close": last,
+        "change_pct": round((last - first) / first * 100, 2) if first else None,
+        "highest": max(highs) if highs else None,
+        "lowest": min(lows) if lows else None,
+    }
+    if stat["highest"] and stat["lowest"]:
+        stat["amplitude_pct"] = round((stat["highest"] - stat["lowest"]) / stat["lowest"] * 100, 2)
+        stat["drawdown_from_high_pct"] = round((last - stat["highest"]) / stat["highest"] * 100, 2)
     # 明细只回最近 30 根，避免长周期请求把上下文撑爆
-    detail = _pick(rows[-30:], ("date", "open", "close", "high", "low", "volume"), 30)
-    return {"summary": stat, "recent": detail}
+    return {"summary": stat,
+            "recent": _pick(rows[-30:], ("date", "open", "close", "high", "low", "volume"), 30)}
 
 
-_FFLOW_DELAY = "https://push2delay.eastmoney.com/api/qt/stock/fflow/daykline/get"
+def _technicals(args: dict):
+    """技术指标只回**当前值**，不回整条序列——模型要的是「现在处在什么位置」，
+    几百个中间值除了烧 token 没有别的作用。"""
+    symbol = str(args["symbol"])
+    rows = klmod.kline(symbol, "1d", "1y")
+    if len(rows) < 60:
+        return {"error": f"{symbol} K 线样本不足（{len(rows)} 根），无法计算指标"}
+    closes = [r["close"] for r in rows]
+    highs = [r["high"] if r["high"] is not None else r["close"] for r in rows]
+    lows = [r["low"] if r["low"] is not None else r["close"] for r in rows]
+
+    def last(seq):
+        v = seq[-1] if seq else None
+        return round(v, 4) if isinstance(v, (int, float)) else None
+
+    m = indicators.macd(closes)
+    k = indicators.kdj(highs, lows, closes)
+    b = indicators.boll(closes, 20)
+    return {
+        "as_of": rows[-1]["date"], "close": closes[-1],
+        "ma5": last(indicators.sma(closes, 5)),
+        "ma20": last(indicators.sma(closes, 20)),
+        "ma60": last(indicators.sma(closes, 60)),
+        "macd_dif": last(m["dif"]), "macd_dea": last(m["dea"]), "macd_hist": last(m["hist"]),
+        "rsi14": last(indicators.rsi(closes, 14)),
+        "kdj_k": last(k["k"]), "kdj_d": last(k["d"]), "kdj_j": last(k["j"]),
+        "boll_lower": last(b["lower"]), "boll_mid": last(b["mid"]), "boll_upper": last(b["upper"]),
+    }
 
 
-def _fund_flow_today(code: str) -> list[dict]:
-    """当日资金流（备用源）。
-
-    主源 push2his 在部分网络下连不通（本机实测被拒），push2delay 这条延迟行情线路仍可达，
-    代价是只给当天一条、拿不到历史。宁可给「今天」也不要整块缺失。
-    """
-    import requests
-
-    secid = f"{1 if code.startswith('6') else 0}.{code}"
-    params = {"secid": secid, "fields1": "f1,f2,f3,f7",
-              "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65",
-              "lmt": "120", "klt": "101"}
-    headers = {"User-Agent": astock.UA, "Referer": "https://quote.eastmoney.com/",
-               "Origin": "https://quote.eastmoney.com"}
-    d = requests.get(_FFLOW_DELAY, params=params, headers=headers, timeout=12).json()
-    out = []
-    for line in (d.get("data") or {}).get("klines") or []:
-        p = line.split(",")
-        if len(p) < 6:
-            continue
-        def _f(x):
-            try:
-                return float(x)
-            except (TypeError, ValueError):
-                return 0.0
-        out.append({"date": p[0], "main_net": _f(p[1]), "small_net": _f(p[2]),
-                    "mid_net": _f(p[3]), "large_net": _f(p[4]), "super_net": _f(p[5])})
-    return out
+def _financials(args: dict):
+    periods = max(2, min(int(args.get("periods") or 8), 20))
+    trend = sec.financial_trend(str(args["symbol"]), periods)
+    # 只留模型要看的字段，去掉 fy/fp/filed 这些元信息，省一半 token
+    return {name: _pick(rows, ("end", "val", "form"), periods) for name, rows in trend.items()}
 
 
-def _fund_flow(args: dict):
-    code = str(args["code"])
-    rows = astock.stock_fund_flow_120d(code)
+def _screener(args: dict):
+    rows = sec.frames(str(args["tag"]), str(args["period"]), str(args.get("unit") or "USD"))
     if not rows:
-        try:
-            rows = _fund_flow_today(code)
-        except Exception:  # noqa: BLE001
-            rows = []
-        if rows:  # 备用源只有当日，明说清楚，别让模型误以为是完整历史
-            return {"unit": "元", "note": "主源不可达，以下仅为当日资金流，无历史累计",
-                    "recent": rows}
+        return {"error": "该标签/期间无数据（检查 period 格式：年度用 CY2024，时点用 CY2024Q1I）"}
+    top = sorted(rows, key=lambda x: x["val"], reverse=True)[:50]
+    return {"total_companies": len(rows), "showing": len(top), "top": top}
+
+
+def _yield_curve(args: dict):
+    days = max(1, min(int(args.get("days") or 5), 60))
+    rows = macro.yield_curve(limit=days)
     if not rows:
-        return {"error": "无资金流数据"}
-    days = max(1, min(int(args.get("days") or 10), 60))
-    tail = rows[-days:]
-    def _sum(n: int) -> float:
-        return round(sum(r.get("main_net", 0) for r in rows[-n:]) / 1e8, 3)
-    return {
-        "unit": "元（汇总项单位：亿元）",
-        "main_net_5d_yi": _sum(5), "main_net_20d_yi": _sum(20), "main_net_60d_yi": _sum(60),
-        "recent": _pick(tail, ("date", "main_net", "super_net", "large_net", "mid_net", "small_net"), days),
-    }
+        return {"error": "未取到美债收益率曲线"}
+    for r in rows:  # 10Y-2Y 是最常看的衰退指标，直接算好，别让模型自己减
+        t2, t10 = r.get("2y"), r.get("10y")
+        r["spread_10y_2y"] = round(t10 - t2, 2) if t2 is not None and t10 is not None else None
+    return {"unit": "%", "note": "spread_10y_2y 为负即收益率曲线倒挂", "rows": rows}
 
 
-def _concepts(args: dict):
-    code = str(args["code"])
-    blocks = astock.concept_blocks(code)
-    try:
-        hot = astock.hot_concepts(code)
-    except Exception:  # noqa: BLE001 — 热门概念是加分项，挂了不该拖垮板块归属
-        hot = []
-    return {
-        "total_blocks": blocks.get("total", 0),
-        "blocks": _pick(blocks.get("boards", []), ("name", "change_pct", "lead_stock"), 30),
-        "hot_concepts": _pick(hot, ("concept", "hit"), 15),
-    }
-
-
-def _company_info(args: dict):
-    """公司概况。akshare 的东财概况接口时好时坏，挂了就用腾讯行情 + 板块归属拼一份降级版，
-    保证这个工具任何时候都能给出「这家公司是干什么的、多大体量」，而不是一个报错。"""
-    code = str(args["code"])
-    try:
-        info = astock.individual_info(code)
-        if info:
-            return info
-    except Exception:  # noqa: BLE001 — 上游接口不稳，转降级源
-        pass
-    q = (astock.tencent_quote([code]) or {}).get(code) or {}
-    if not q:
-        return {"error": "公司概况数据源当前不可达"}
-    industry = ""
-    try:
-        boards = (astock.concept_blocks(code).get("boards") or [])
-        industry = boards[0].get("name", "") if boards else ""
-    except Exception:  # noqa: BLE001 — 行业是加分项，拿不到不影响主体
-        pass
-    return {
-        "name": q.get("name"), "code": code, "industry_or_board": industry,
-        "total_mcap_yi": q.get("mcap_yi"), "float_mcap_yi": q.get("float_mcap_yi"),
-        "pe_ttm": q.get("pe_ttm"), "pb": q.get("pb"),
-        "note": "概况接口暂不可用，以上为行情源降级数据（市值单位：亿元）",
-    }
-
-
-def _investor_qa(args: dict):
-    """互动易：公司回复常有整段公文，截断后再喂，否则十几条就能吃掉整个上下文。"""
-    rows = astock.investor_qa(str(args["code"]))
-    out = []
-    for r in _pick(rows, None, 12):
-        q, a = (r.get("question") or ""), (r.get("answer") or "")
-        out.append({
-            "ask_time": r.get("ask_time"),
-            "question": q[:200],
-            "answer": a[:400] if a else "（未回复）",
-        })
-    return out
+def _cot(args: dict):
+    limit = max(1, min(int(args.get("limit") or 10), 50))
+    rows = macro.cot(limit=limit, market_contains=args.get("market") or None)
+    return _pick(rows, ("report_date_as_yyyy_mm_dd", "contract_market_name",
+                        "comm_positions_long_all", "comm_positions_short_all",
+                        "noncomm_positions_long_all", "noncomm_positions_short_all"), limit)
 
 
 def _market(args: dict):
     scope = str(args.get("scope") or "overview")
     if scope == "indices":
-        return astock.index_quote()
-    if scope == "global":
-        return market.get_global_indices()
-    if scope == "emotion":
-        d = market.get_short_term_emotion() or {}
-        return {k: d.get(k) for k in ("tiers", "limitUp", "limitDown", "brokenRate", "promoteRate", "updated") if k in d} or d
-    if scope == "turnover":
-        d = market.get_turnover_top() or {}
-        # 字段名必须与 astock.market_turnover_rank() 的实际返回一致：
-        # price / pct / amount / mcap / float_cap / industry。此前写的是
-        # turnover / changePct，这两个键根本不存在，_pick 全部取到 None——
-        # 返回的每条只剩 name 和 code，其余字段一片空白（#28）。
-        return {
-            "stocks": _pick(
-                d.get("stocks", []),
-                ("name", "code", "price", "pct", "amount", "mcap", "float_cap", "industry"),
-                20,
-            ),
-            "updated": d.get("updated"),
-        }
+        return market.get_indices()
+    if scope == "sectors":
+        return market.get_sector_etfs()
     return market.get_overview()
 
 
-def _radar(args: dict):
-    """资讯雷达：数据按 12 条赛道分组，这里摊平成一张扁平清单（每条带赛道名）方便模型阅读。
-    可传 track 只看某条赛道；每赛道取最新若干条，避免 12×几十条把上下文吃光。"""
-    d = newsradar.get_radar(force=False) or {}
-    want = str(args.get("track") or "").strip()
-    per = max(1, min(int(args.get("per_track") or 5), 20))
-    out, total = [], 0
-    for ind in d.get("industries") or []:
-        name = ind.get("name", "")
-        items = ind.get("items") or []
-        total += len(items)
-        if want and want not in name:
-            continue
-        for it in items[:per]:
-            out.append({"track": name, "title": it.get("title"),
-                        "time": it.get("time"), "source": it.get("source")})
-    return {"generated_at": d.get("generated_at"), "total_cached": total,
-            "tracks": [i.get("name") for i in (d.get("industries") or [])], "items": out}
-
-
-# name -> 执行函数。绝大多数是「调后端函数 + 裁剪」，复杂的抽成上面的私有函数。
+# name -> 执行函数。绝大多数是「调 usdata + 裁剪」，复杂的抽成上面的私有函数。
 _HANDLERS = {
-    "query_quote": lambda a: astock.tencent_quote([str(c) for c in a.get("codes", [])]),
-    "query_valuation": lambda a: astock.full_valuation(str(a["code"])),
-    "query_valuation_percentile": lambda a: astock.valuation_percentile(str(a["code"])),
+    "query_quote": lambda a: qmod.quotes([str(s) for s in a.get("symbols", [])]),
+    "query_valuation": lambda a: fundamentals.valuation(str(a["symbol"])),
+    "query_valuation_percentile": lambda a: percentile.pe_percentile(str(a["symbol"]), 5),
+    "query_analyst": lambda a: fundamentals.analyst(str(a["symbol"])),
+    "query_profile": lambda a: fundamentals.profile(str(a["symbol"])),
     "query_kline": _kline,
-    "query_financials": lambda a: astock.financials(str(a["code"])),
-    "query_company_info": _company_info,
-    "query_reports": lambda a: _pick(astock.eastmoney_reports(str(a["code"]), max_pages=1),
-                                     ("title", "publishDate", "orgSName", "emRatingName"), 15),
-    "query_news": lambda a: _pick(astock.stock_news(str(a["code"]), limit=15),
-                                  ("新闻标题", "发布时间", "文章来源"), 15),
-    "query_fund_flow": _fund_flow,
-    "query_margin": lambda a: _pick(astock.margin_trading(str(a["code"])),
-                                    ("date", "rzye", "rzmre", "rzche", "rqye", "rzrqye"), 15),
-    "query_holders": lambda a: _pick(astock.holder_num_change(str(a["code"])), None, 10),
-    "query_block_trade": lambda a: _pick(astock.block_trade(str(a["code"])), None, 15),
-    "query_dragon_tiger": lambda a: astock.dragon_tiger_board(str(a["code"])),
-    "query_dividend": lambda a: _pick(astock.dividend_history(str(a["code"])), None, 12),
-    "query_announcements": lambda a: _pick(astock.announcements(str(a["code"])), ("title", "date", "type"), 15),
-    "query_lockup": lambda a: astock.lockup_expiry(str(a["code"])),
-    "query_investor_qa": _investor_qa,
-    "query_concepts": _concepts,
-    "query_industry_comparison": lambda a: astock.industry_comparison(top_n=max(5, min(int(a.get("top_n") or 20), 50))),
-    "query_industry_reports": lambda a: _pick(
-        astock.eastmoney_industry_reports(keywords=a.get("keywords"), days=int(a.get("days") or 90), max_pages=1),
-        ("title", "publishDate", "orgSName", "industryName"), 20),
+    "query_technicals": _technicals,
+    "query_financials": _financials,
+    "query_xbrl": lambda a: sec.concept(str(a["symbol"]), str(a["tag"]),
+                                        str(a.get("unit") or "USD"), 12),
+    "query_filings": lambda a: sec.filings(str(a["symbol"]), a.get("forms"),
+                                           max(1, min(int(a.get("limit") or 20), 50))),
+    "query_fulltext": lambda a: sec.fulltext_search(str(a["q"]), a.get("forms"),
+                                                    max(1, min(int(a.get("limit") or 20), 50))),
+    "query_screener": _screener,
+    "query_news": lambda a: newsmod.news(str(a["symbol"]), 15),
     "query_market": _market,
-    "query_news_radar": _radar,
-    "query_global_stock": lambda a: gstock.us_hk_stock(str(a.get("symbol", ""))) or {"error": "未找到该美股/港股/韩股代码"},
-    "query_hk_cashflow": lambda a: gstock.hk_cashflow(str(a.get("symbol", ""))) or {"error": "未找到该港股现金流（仅港股支持）"},
+    "query_yield_curve": _yield_curve,
+    "query_cot": _cot,
+    "query_earnings_calendar": lambda a: _pick(
+        macro.earnings_calendar(a.get("date") or None),
+        ("symbol", "name", "time", "eps_forecast"), 60),
 }
 
 
@@ -387,8 +268,6 @@ def exec_tool(name: str, args: dict):
         return {"error": f"未知工具 {name}"}
     try:
         return fn(args or {})
-    except astock.DependencyMissing as e:
-        return {"error": str(e)}
     except KeyError as e:
         return {"error": f"{name} 缺少必填参数 {e}"}
     except Exception as e:  # noqa: BLE001 — 工具错误回喂给模型，不中断循环
